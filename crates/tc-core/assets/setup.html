@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>通传 · 设置管理密码</title>
+<style>
+:root{--bg:#f5f6f3;--surface:#fff;--ink:#18201c;--muted:#5f6b64;--line:#dfe4df;--accent:#1f6f5c;--accent-dark:#185a4b;--danger:#b3261e;--shadow:0 14px 38px rgba(24,40,32,.08)}
+html,body{overflow-x:clip;margin:0}
+body{font-family:system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--ink);display:flex;justify-content:center;align-items:center;min-height:100vh;padding:20px;box-sizing:border-box}
+.card{background:var(--surface);padding:32px 28px;border:1px solid var(--line);border-radius:18px;width:min(400px,100%);box-shadow:var(--shadow);box-sizing:border-box}
+.mark{width:40px;height:40px;border-radius:12px;background:var(--accent);color:#fff;display:flex;align-items:center;justify-content:center;font-size:18px;font-weight:650;margin-bottom:18px}
+h1{font-size:22px;font-weight:650;margin:0 0 6px;letter-spacing:-.01em}
+p{font-size:13px;color:var(--muted);line-height:1.6;margin:0 0 18px}
+label{display:block;font-size:12px;color:var(--muted);margin:10px 0 6px}
+input{width:100%;box-sizing:border-box;padding:11px 12px;border:1px solid var(--line);border-radius:9px;font-size:15px;background:var(--surface);color:var(--ink)}
+button{width:100%;padding:11px;margin-top:16px;background:var(--accent);color:#fff;border:0;border-radius:9px;font-size:15px;font-weight:550;cursor:pointer}
+button:hover{background:var(--accent-dark)}
+button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+#msg{color:var(--danger);font-size:13px;min-height:18px;margin-top:10px}
+.foot{color:var(--muted);font-size:12px;margin-top:18px}
+</style>
+</head>
+<body>
+<div class="card">
+  <div class="mark" aria-hidden="true">通</div>
+  <h1>设置管理密码</h1>
+  <p>首次使用，为这台设备的通传管理页设一个密码（至少 4 位）。以后打开管理页都要登录；忘了可删除数据目录里的 manage.pwd 重新设置。</p>
+  <form onsubmit="event.preventDefault();go()">
+    <label for="p1">新密码</label>
+    <input id="p1" type="password" placeholder="至少 4 位" autofocus autocomplete="new-password">
+    <label for="p2">再输一次</label>
+    <input id="p2" type="password" placeholder="确认密码" autocomplete="new-password">
+    <button type="submit">设置并进入</button>
+  </form>
+  <div id="msg" role="status"></div>
+  <div class="foot">通传 · 局域网文件互传</div>
+</div>
+<script>
+async function go(){
+  var a=document.getElementById("p1").value,b=document.getElementById("p2").value,m=document.getElementById("msg");
+  if(a.length<4){m.textContent="密码至少 4 位";return}
+  if(a!==b){m.textContent="两次输入不一致";return}
+  var r=await fetch("/api/setup",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({password:a})});
+  var j={};try{j=await r.json()}catch(e){}
+  if(j.ok){location.reload()}else{m.textContent=j.reason||"设置失败"}
+}
+</script>
+</body>
+</html>

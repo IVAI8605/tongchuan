@@ -21,6 +21,25 @@ TM="${wizard_trust_mode:-closed}"
 printf '%s\n' "$TM" > "${DATA_DIR}/.install-trust"
 echo "tongchuan: 信任模式 = $TM"
 
+# 记录安装向导选的传输端口（缺省 28718；管理页固定 28719，不接受冲突值）
+PT="${wizard_port:-}"
+PT="$(printf '%s' "$PT" | tr -d '\r' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+case "$PT" in
+    ''|*[!0-9]*) PT="" ;;
+esac
+if [ -n "$PT" ] && { [ "$PT" -lt 1024 ] || [ "$PT" -gt 65534 ] || [ "$PT" -eq 28719 ]; }; then
+    echo "tongchuan: 端口 $PT 不合法（需 1024–65534 且不能是 28719），改用默认 28718"
+    PT=""
+fi
+if [ -n "$PT" ]; then
+    printf '%s\n' "$PT" > "${DATA_DIR}/.install-port"
+    echo "tongchuan: 传输端口设为 $PT（管理页 28719）"
+else
+    rm -f "${DATA_DIR}/.install-port"
+    echo "tongchuan: 传输端口用默认 28718（管理页 28719）"
+fi
+
 chmod 755 "${APP_DIR}/bin/tc" 2>/dev/null
 echo "tongchuan installed: ${APP_DIR} ; data: ${DATA_DIR}"
 exit 0
+

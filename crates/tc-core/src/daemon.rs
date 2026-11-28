@@ -90,8 +90,8 @@ impl Default for Config {
         let base = PathBuf::from(".");
         Self {
             alias: crate::manifest::local_device().name,
-            listen: "0.0.0.0:53318".into(),
-            manage: "0.0.0.0:53319".into(),
+            listen: format!("0.0.0.0:{}", crate::discover::DISCOVERY_PORT),
+            manage: format!("0.0.0.0:{}", crate::discover::DEFAULT_MANAGE_PORT),
             destination: base.join("received"),
             identity_dir: base.join("identity"),
             allow: vec![base.join("received")],

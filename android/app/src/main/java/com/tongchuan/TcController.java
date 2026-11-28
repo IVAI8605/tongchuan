@@ -59,6 +59,13 @@ public class TcController {
         @Override
         public void run() {
             refreshRecvProgress();
+            // 服务启动/端口就绪比界面慢时，顶栏会一直停在「未开启」；
+            // 前台每秒顺手对一次真实状态，变了再整体刷新。
+            boolean running = ReceiverService.isRunning();
+            boolean ready = ReceiverService.isReceiverReady();
+            if (ui.getRecvRunning() != running || ui.getStatusOk() != ready) {
+                refresh();
+            }
             uiTick.postDelayed(this, 1000);
         }
     };
@@ -107,8 +114,16 @@ public class TcController {
         ui.setVersionName(versionName());
         // v1.2.0：安全总开关默认关，读持久化值
         ui.setSecurityEnabled(prefBool("security_enabled", false));
-        // v0.12：打开应用就自动常驻（含后台保活），用户不必再点「启动常驻接收」
-        autoKeepAlive();
+        // v1.5.0：首次启动先看引导，不抢在引导后面弹通知/无障碍设置；
+        // 引导结束后由 MainScreen 调 onGuideFinished() 再自动常驻。
+        boolean guideSeen = activity
+                .getSharedPreferences("tongchuan_ui", Activity.MODE_PRIVATE)
+                .getBoolean("guide_seen_v150", false);
+        if (guideSeen) {
+            autoKeepAlive();
+        } else {
+            ui.setStatusText("常驻接收：引导结束后自动启动");
+        }
         // 首次进入也要读一次信任库：只靠 onResume 的话，界面刚建好时列表是空的
         refreshTrust();
         // 记住上次选过的发送目标，避免每次都要重新发现
@@ -118,6 +133,11 @@ public class TcController {
         // 从分享菜单进来的要先把文件收下，再让用户选目标
         handleShareIntent(intent);
         maybeRunProbe(intent);
+    }
+
+    /** v1.5.0：首次引导结束后再启动常驻，避免系统权限页盖住引导。 */
+    public void onGuideFinished() {
+        autoKeepAlive();
     }
 
     /** 应用已在后台时被再次分享：复用当前界面，不叠新的 Activity（manifest 里 singleTop）。 */
@@ -397,19 +417,14 @@ public class TcController {
     private String receiveDirText() {
         File cur = Dest.current(activity);
         StringBuilder sb = new StringBuilder();
-        sb.append("接收目录：\n").append(Dest.displayPath(cur))
-                .append("\n（").append(cur.getAbsolutePath()).append("）");
+        sb.append(Dest.displayPath(cur));
         if (!Dest.hasAllFilesAccess()) {
-            sb.append("\n未授予「所有文件访问」，暂存应用私有目录；")
-                    .append("点上方「授予所有文件权限」后会自动切到 Download/")
-                    .append(Dest.DEFAULT_DIR_NAME).append("。");
+            sb.append("\n未授予「所有文件访问」，当前暂存在应用私有目录。");
         }
         File old = Dest.legacyDir(activity);
         if (!old.getAbsolutePath().equals(cur.getAbsolutePath()) && hasEntries(old)) {
-            sb.append("\n旧默认目录里已有文件（未迁移、未删除）：\n").append(old.getAbsolutePath());
+            sb.append("\n旧默认目录里还有文件，未迁移、未删除。");
         }
-        sb.append("\n\n同一个 Wi-Fi 下，电脑端即可向本机投递。")
-                .append("\n\n增强存活只需在无障碍里勾选「通传」，它不读屏幕、不代替你操作，随时可关。");
         return sb.toString();
     }
 
@@ -1395,7 +1410,7 @@ public class TcController {
     }
 
     /** 列出接收目录里最近的文件（最多 20 条），点一下交给系统打开。 */
-    private void refreshRecent() {
+    public void refreshRecent() {
         // v0.12：先把「最近一次接收」的结果放在最上面
         String last = activity.getSharedPreferences(Dest.PREFS, Activity.MODE_PRIVATE)
                 .getString("last_recv", "");
@@ -1420,13 +1435,66 @@ public class TcController {
         List<File> files = new ArrayList<>();
         collect(Dest.current(activity), files, 0);
         files.sort((a, b) -> Long.compare(b.lastModified(), a.lastModified()));
+
+        // 接收记录不再只靠“扫目录”：目录里删掉的文件会被扫没，记录也跟着消失。
+        // 这里把见过的文件记进 SharedPreferences，每次刷新用目录现状更新“还在不在”，
+        // 已删除的记录保留下来灰显加删除线。
+        android.content.SharedPreferences sp =
+                activity.getSharedPreferences(Dest.PREFS, Activity.MODE_PRIVATE);
+        Map<String, JSONObject> recs = new java.util.HashMap<>();
+        try {
+            JSONArray old = new JSONArray(sp.getString("recent_files", "[]"));
+            for (int i = 0; i < old.length(); i++) {
+                JSONObject o = old.optJSONObject(i);
+                if (o == null) {
+                    continue;
+                }
+                String p = o.optString("p", "");
+                if (!p.isEmpty()) {
+                    recs.put(p, o);
+                }
+            }
+        } catch (Exception ignored) {
+            // 旧数据损坏就当作没有历史，下次刷新会重新记
+        }
+        for (File f : files) {
+            String p = f.getAbsolutePath();
+            JSONObject o = recs.get(p);
+            if (o == null) {
+                o = new JSONObject();
+                recs.put(p, o);
+            }
+            try {
+                o.put("p", p);
+                o.put("n", f.getName());
+                o.put("s", f.length());
+                o.put("t", f.lastModified());
+            } catch (Exception ignored) {
+            }
+        }
+        List<JSONObject> all = new ArrayList<>(recs.values());
+        all.sort((a, b) -> Long.compare(b.optLong("t"), a.optLong("t")));
+        JSONArray keep = new JSONArray();
+        for (int i = 0; i < Math.min(50, all.size()); i++) {
+            keep.put(all.get(i));
+        }
+        sp.edit().putString("recent_files", keep.toString()).apply();
+
         List<RecentItem> items = new ArrayList<>();
         SimpleDateFormat fmt = new SimpleDateFormat("MM-dd HH:mm", Locale.getDefault());
-        int n = Math.min(20, files.size());
+        int n = Math.min(20, all.size());
         for (int i = 0; i < n; i++) {
-            File f = files.get(i);
-            items.add(new RecentItem(f, f.getName(), human(f.length()),
-                    fmt.format(new Date(f.lastModified()))));
+            JSONObject o = all.get(i);
+            String p = o.optString("p", "");
+            if (p.isEmpty()) {
+                continue;
+            }
+            File f = new File(p);
+            long t = o.optLong("t", 0L);
+            items.add(new RecentItem(f, o.optString("n", f.getName()),
+                    human(o.optLong("s", 0L)),
+                    t > 0 ? fmt.format(new Date(t)) : "",
+                    f.exists()));
         }
         ui.setRecent(items);
     }
@@ -1640,9 +1708,7 @@ public class TcController {
         if (err != null && !err.isEmpty()) {
             sb.append("\n").append(err);
         }
-        sb.append("\n端口：53318（TCP + UDP）");
-        sb.append("\n保活增强：").append(KeepAliveService.isEnabled(activity) ? "已开启" : "未开启");
-        sb.append("\n所有文件访问：").append(Dest.hasAllFilesAccess() ? "已授权" : "未授权（只能存应用私有目录）");
+        sb.append("\n端口 28718 · TCP/UDP");
         ui.setStatusText(sb.toString());
         ui.setStatusOk(ready);
         ui.setRecvRunning(svcRunning);
@@ -1736,29 +1802,9 @@ public class TcController {
             uiTick.postDelayed(this::refresh, 800);
             uiTick.postDelayed(this::refresh, 2500);
         }
-        android.content.SharedPreferences p =
-                activity.getSharedPreferences(Dest.PREFS, Activity.MODE_PRIVATE);
-        if (p.getBoolean("auto_keepalive_done", false)) {
-            return;
-        }
-        p.edit().putBoolean("auto_keepalive_done", true).apply();
-        // 电池白名单：系统弹窗确认，应用不能替用户点
-        try {
-            Intent i = new Intent(
-                    android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
-            i.setData(Uri.parse("package:" + activity.getPackageName()));
-            activity.startActivity(i);
-        } catch (Exception ignored) {
-            // 个别 ROM 没有这个页面：不影响接收
-        }
-        if (!KeepAliveService.isEnabled(activity)) {
-            toast("已自动开启常驻接收；后台保活请勾选「通传」无障碍服务（只需一次）");
-            try {
-                activity.startActivity(
-                        new Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS));
-            } catch (Exception ignored) {
-            }
-        }
+        // v1.5.0：不再在首次启动时自动跳到「无障碍 / 电池优化」系统页。
+        // 那会把首次引导直接盖掉，也容易让用户以为应用在乱跳设置。
+        // 后台保活的入口保留在「设置 → 权限与保活」，需要时由用户自己点。
     }
 
     /** 记「用户希望常驻」这个意图，开机自启只认这个开关，不认服务当前是否活着。 */
@@ -1810,3 +1856,9 @@ public class TcController {
         return Math.round(v * activity.getResources().getDisplayMetrics().density);
     }
 }
+
+
+
+
+
+

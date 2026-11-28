@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>通传 · 登录</title>
+<style>
+:root{--bg:#f5f6f3;--surface:#fff;--ink:#18201c;--muted:#5f6b64;--line:#dfe4df;--accent:#1f6f5c;--accent-dark:#185a4b;--danger:#b3261e;--shadow:0 14px 38px rgba(24,40,32,.08)}
+html,body{overflow-x:clip;margin:0}
+body{font-family:system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--ink);display:flex;justify-content:center;align-items:center;min-height:100vh;padding:20px;box-sizing:border-box}
+.card{background:var(--surface);padding:32px 28px;border:1px solid var(--line);border-radius:18px;width:min(380px,100%);box-shadow:var(--shadow);box-sizing:border-box}
+.mark{width:40px;height:40px;border-radius:12px;background:var(--accent);color:#fff;display:flex;align-items:center;justify-content:center;font-size:18px;font-weight:650;margin-bottom:18px}
+h1{font-size:22px;font-weight:650;margin:0 0 6px;letter-spacing:-.01em}
+p{font-size:13px;color:var(--muted);line-height:1.6;margin:0 0 18px}
+label{display:block;font-size:12px;color:var(--muted);margin-bottom:6px}
+input{width:100%;box-sizing:border-box;padding:11px 12px;border:1px solid var(--line);border-radius:9px;font-size:15px;background:var(--surface);color:var(--ink)}
+button{width:100%;padding:11px;margin-top:14px;background:var(--accent);color:#fff;border:0;border-radius:9px;font-size:15px;font-weight:550;cursor:pointer}
+button:hover{background:var(--accent-dark)}
+button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+#msg{color:var(--danger);font-size:13px;min-height:18px;margin-top:10px}
+.foot{color:var(--muted);font-size:12px;margin-top:18px}
+</style>
+</head>
+<body>
+<div class="card">
+  <div class="mark" aria-hidden="true">通</div>
+  <h1>登录管理页</h1>
+  <p>输入这台设备的管理密码。密码只在本机校验，不会发到公网。</p>
+  <form onsubmit="event.preventDefault();go()">
+    <label for="p1">管理密码</label>
+    <input id="p1" type="password" placeholder="密码" autofocus autocomplete="current-password">
+    <button type="submit">登录</button>
+  </form>
+  <div id="msg" role="status"></div>
+  <div class="foot">通传 · 局域网文件互传</div>
+</div>
+<script>
+async function go(){
+  var m=document.getElementById("msg");
+  var r=await fetch("/api/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({password:document.getElementById("p1").value})});
+  var j={};try{j=await r.json()}catch(e){}
+  if(j.ok){location.reload()}else{m.textContent=j.reason||"登录失败"}
+}
+</script>
+</body>
+</html>

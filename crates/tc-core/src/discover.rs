@@ -10,7 +10,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 pub const DISCOVERY_GROUP: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 167);
-pub const DISCOVERY_PORT: u16 = 53318;
+/// 默认传输/发现端口。v1.4.5 从 53318 换成 28718：避开 NAS 上老版本常驻进程与常见服务占用的
+/// 热门端口段；桌面、手机、NAS 三端默认值保持一致，发现报文里带实际端口，历史配置不受影响。
+pub const DISCOVERY_PORT: u16 = 28718;
+/// 默认管理页端口（传输端口 +1），只在本机/局域网访问。
+pub const DEFAULT_MANAGE_PORT: u16 = 28719;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Announcement {
@@ -469,3 +473,4 @@ mod tests {
         );
     }
 }
+

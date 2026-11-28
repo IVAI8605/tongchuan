@@ -58,7 +58,7 @@ public class ReceiverService extends Service {
         return alive != null;
     }
 
-    /** 服务进程在跑，且原生接收端已成功监听 53318。 */
+    /** 服务进程在跑，且原生接收端已成功监听 28718。 */
     public static boolean isReceiverReady() {
         return alive != null && ready;
     }
@@ -185,7 +185,7 @@ public class ReceiverService extends Service {
         }
         handle = TcNative.startReceiver(buildConfig().toString());
         if (handle < 0) {
-            lastError = "启动失败：配置非法或端口 53318 被占用";
+            lastError = "启动失败：配置非法或端口 28718 被占用";
             Log.e(TAG, lastError + "（第 " + (retryAttempt + 1) + " 次）");
             updateNotification(lastError);
             scheduleRetry();
@@ -200,7 +200,7 @@ public class ReceiverService extends Service {
     /**
      * 端口被上次残留的连接、或同进程另一个接收端短暂占住时，第一次 bind 会失败。
      * 旧实现只试一次就把服务留在「活着但没在听」的状态，界面还显示「运行中」，
-     * 用户只能杀进程（2026-11-28 真机复现：手机在列表里消失、53318 连不上）。
+     * 用户只能杀进程（2026-11-28 真机复现：手机在列表里消失、28718 连不上）。
      * 这里按 2s 间隔最多试 6 次；仍失败就把错误留在界面上，不再假装正常。
      */
     private void scheduleRetry() {
@@ -222,7 +222,7 @@ public class ReceiverService extends Service {
             } else if (retryAttempt < RETRY_MAX) {
                 scheduleRetry();
             } else {
-                lastError = "启动失败：端口 53318 一直被占用，请关掉占用它的应用或重启手机";
+                lastError = "启动失败：端口 28718 一直被占用，请关掉占用它的应用或重启手机";
                 updateNotification(lastError);
             }
         }, 2000);
@@ -253,8 +253,8 @@ public class ReceiverService extends Service {
         JSONObject o = new JSONObject();
         try {
             o.put("alias", "手机-" + Build.MODEL);
-            o.put("listen", "0.0.0.0:53318");
-            o.put("manage", "127.0.0.1:53319");
+            o.put("listen", "0.0.0.0:28718");
+            o.put("manage", "127.0.0.1:28719");
             o.put("destination", dest.getAbsolutePath());
             o.put("identity_dir", identityDir(this).getAbsolutePath());
             o.put("log_dir", new File(getFilesDir(), "logs").getAbsolutePath());
@@ -428,3 +428,5 @@ public class ReceiverService extends Service {
         nm.notify(NOTIFICATION_ID, buildNotification(text));
     }
 }
+
+

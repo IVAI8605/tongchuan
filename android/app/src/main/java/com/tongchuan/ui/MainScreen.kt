@@ -18,9 +18,11 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -30,9 +32,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import android.content.Context
+import androidx.activity.compose.BackHandler
 import com.tongchuan.R
 import com.tongchuan.TcController
 import kotlinx.coroutines.delay
@@ -48,10 +53,44 @@ fun MainScreen(controller: TcController) {
     var qrMenu by remember { mutableStateOf(false) }
     val ui = controller.getUi()
 
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("tongchuan_ui", Context.MODE_PRIVATE) }
+    var guideVisible by remember {
+        mutableStateOf(!prefs.getBoolean("guide_seen_v150", false))
+    }
+    var guideStep by remember { mutableStateOf(0) }
+
+    fun closeGuide() {
+        prefs.edit().putBoolean("guide_seen_v150", true).apply()
+        guideVisible = false
+        // 首次启动时控制器会等引导结束再拉起常驻接收；重复打开引导时这里也无害
+        controller.onGuideFinished()
+    }
+
+    BackHandler(enabled = guideVisible) { closeGuide() }
+
+    Box(modifier = Modifier.fillMaxSize()) {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("局域网通传") },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background,
+                    scrolledContainerColor = MaterialTheme.colorScheme.background,
+                ),
+                title = {
+                    Column {
+                        Text(
+                            text = "局域网通传",
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = if (ui.recvRunning) "常驻接收中" else "常驻接收未开启",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                },
                 actions = {
                     // 发送页右上角：扫码配对 / 展示我的码
                     if (tab == 0) {
@@ -80,24 +119,51 @@ fun MainScreen(controller: TcController) {
                             }
                         }
                     }
-                    Text(
-                        text = if (ui.versionName.isEmpty()) "" else "v" + ui.versionName,
-                        style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(end = 12.dp),
-                    )
                 },
             )
         },
         bottomBar = {
-            NavigationBar {
-                NavigationBarItem(selected = tab == 0, onClick = { tab = 0 },
-                    icon = { Text("发") }, label = { Text("发送") })
-                NavigationBarItem(selected = tab == 1, onClick = { tab = 1 },
-                    icon = { Text("收") }, label = { Text("接收") })
-                NavigationBarItem(selected = tab == 2, onClick = { tab = 2 },
-                    icon = { Text("设") }, label = { Text("设置") })
+            NavigationBar(
+                containerColor = MaterialTheme.colorScheme.surface,
+                tonalElevation = 0.dp,
+            ) {
+                NavigationBarItem(
+                    selected = tab == 0,
+                    onClick = { tab = 0 },
+                    icon = { Text("发", style = MaterialTheme.typography.titleSmall) },
+                    label = { Text("发送") },
+                    colors = NavigationBarItemDefaults.colors(
+                        selectedIconColor = MaterialTheme.colorScheme.primary,
+                        selectedTextColor = MaterialTheme.colorScheme.primary,
+                        indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                    ),
+                )
+                NavigationBarItem(
+                    selected = tab == 1,
+                    onClick = {
+                        tab = 1
+                        // 进「接收」页时重扫落点目录：用户可能在系统文件管理器里删过文件
+                        controller.refreshRecent()
+                    },
+                    icon = { Text("收", style = MaterialTheme.typography.titleSmall) },
+                    label = { Text("接收") },
+                    colors = NavigationBarItemDefaults.colors(
+                        selectedIconColor = MaterialTheme.colorScheme.primary,
+                        selectedTextColor = MaterialTheme.colorScheme.primary,
+                        indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                    ),
+                )
+                NavigationBarItem(
+                    selected = tab == 2,
+                    onClick = { tab = 2 },
+                    icon = { Text("设", style = MaterialTheme.typography.titleSmall) },
+                    label = { Text("设置") },
+                    colors = NavigationBarItemDefaults.colors(
+                        selectedIconColor = MaterialTheme.colorScheme.primary,
+                        selectedTextColor = MaterialTheme.colorScheme.primary,
+                        indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                    ),
+                )
             }
         },
     ) { padding ->
@@ -105,13 +171,28 @@ fun MainScreen(controller: TcController) {
             when (tab) {
                 0 -> SendScreen(controller)
                 1 -> ReceiveScreen(controller)
-                else -> SettingsScreen(controller)
+                else -> SettingsScreen(
+                    controller = controller,
+                    onShowGuide = {
+                        guideStep = 0
+                        guideVisible = true
+                    },
+                )
             }
         }
     }
 
     if (ui.pairDialogVisible) {
         PairQrDialog(controller)
+    }
+
+    if (guideVisible) {
+        GuideOverlay(
+            stepIndex = guideStep,
+            onStepChange = { guideStep = it },
+            onFinish = { closeGuide() },
+        )
+    }
     }
 }
 
@@ -197,3 +278,6 @@ private fun PairQrDialog(controller: TcController) {
 private fun LaunchedEffectOnce(block: suspend () -> Unit) {
     androidx.compose.runtime.LaunchedEffect(Unit) { block() }
 }
+
+
+

@@ -9,7 +9,7 @@
       ├── manifest          应用元信息，checksum 是 app.tgz 的 md5
       ├── app.tgz           应用本体（bin/tc 二进制 + ui 配置与图标）
       ├── cmd/*             生命周期脚本，必须带可执行位
-      ├── config/privilege  以 root 运行（要监听端口、写接收落点）
+      ├── config/privilege  以应用包用户运行（端口均 >1024，落点在共享目录，不需要 root）
       ├── config/resource   声明的数据共享
       ├── ICON.PNG / ICON_256.PNG   应用中心列表图标
       └── ui/               桌面入口配置与图标
@@ -40,8 +40,8 @@ def _cargo_version():
 
 APP_VERSION = os.environ.get("TC_FPK_VERSION") or _cargo_version()
 DISPLAY_NAME = "通传 · 局域网互传"
-WEB_PORT = 53319          # 管理页端口（桌面入口指向它）
-XFER_PORT = 53318         # 传输端口（TCP+UDP）
+WEB_PORT = 28719          # 管理页端口（桌面入口指向它）
+XFER_PORT = 28718         # 传输端口（TCP+UDP），安装向导可自定义
 
 # src/fpk/build-fpk.py -> ROOT = src/（仓库根），项目根 = 上一级（tongchuan/）
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -182,7 +182,7 @@ MANIFEST = (
     "appname         = " + APP_NAME + "\n"
     "version         = {ver}\n"
     "display_name    = " + DISPLAY_NAME + "\n"
-    "desc            = <p><b>通传</b>（局域网互传）：电脑、手机与 NAS 之间直接传文件夹，不走云端。</p><p>接收文件默认落在应用共享文件夹「tongchuan」下的子目录（首次安装可命名，管理页可改）；安全默认开启（陌生设备需在管理页扫码配对或批准，不可免鉴权写入），如需同网段免配对可在管理页切到宽松模式。</p>\n"
+    "desc            = <p><b>通传</b>（局域网互传）：电脑、手机与 NAS 之间直接传文件夹，不走云端。</p><p>接收文件默认落在应用共享文件夹「tongchuan」下的子目录（首次安装可命名，管理页可改）；安全默认开启（陌生设备需在管理页扫码配对或批准，不可免鉴权写入），如需同网段免配对可在管理页切到宽松模式。</p><p><b>权限说明</b>：本应用仅以应用包用户运行，不申请 root，不使用 Docker；只监听 28718（传输）和 28719（管理页）两个端口，只写入应用共享文件夹「tongchuan」。不读取其他应用数据，不扫描 NAS 上的其他目录。文件只在你指定的设备之间传输，不经过云端。</p>\n"
     "source          = thirdparty\n"
     "desktop_uidir   = ui\n"
     "desktop_applaunchname = " + APP_NAME + ".Application\n"
@@ -195,7 +195,7 @@ MANIFEST = (
     "platform        = x86\n"
     "os_min_version  = 1.2.1200\n"
     "checkport       = true\n"
-    "changelog       = v{ver}：Windows 右键菜单重做（按发现设备自动生成、带应用图标、支持多选）、管理页回车即登录；安卓收完自动刷新与默认应用打开更稳；NAS 侧继续沿用安全默认（陌生设备需配对，不可免鉴权写入）。\n"
+    "changelog       = v{ver}：界面全面清爽化，管理页发送优先、设备与记录默认折叠；新增首次使用引导，设置里可再看一次；权限入口收进「高级设置」并先说明用途；仅以应用包用户运行，只监听传输/管理两个端口、只写应用共享目录，不申请 root。\n"
     "install_type    = \n"
     "checksum        = {md5}\n"
 )
@@ -298,3 +298,6 @@ def build():
 
 if __name__ == "__main__":
     build()
+
+
+

@@ -364,7 +364,7 @@ pub fn pair_issue_json(dir: &str, addr: &str, name: &str) -> String {
     };
     let addr = resolve_pair_addr(addr);
     if addr.is_empty() {
-        return err_json("无法自动判断本机局域网地址，请手动填写（例如 192.168.1.23:53318）");
+        return err_json("无法自动判断本机局域网地址，请手动填写（例如 192.168.1.23:28718）");
     }
     let token = match pair_tokens_for(dir).issue() {
         Ok(t) => t,
@@ -452,7 +452,7 @@ fn resolve_pair_addr(addr: &str) -> String {
         return addr.to_string();
     }
     match tc_core::pair::local_lan_addr() {
-        Some(ip) => format!("{ip}:53318"),
+        Some(ip) => format!("{ip}:{}", tc_core::discover::DISCOVERY_PORT),
         None => String::new(),
     }
 }
@@ -1363,3 +1363,4 @@ mod tests {
     }
 
 }
+

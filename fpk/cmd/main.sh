@@ -9,8 +9,8 @@ BIN="${APP_DIR}/bin/tc"
 CFG="${DATA_DIR}/config.toml"
 PID_FILE="${DATA_DIR}/daemon.pid"
 OUT="${DATA_DIR}/logs/daemon.out"
-# 默认接收落点：应用数据目录下的 received/。保证可写、不指向任何特定机器的私有卷；
-# 用户可在管理页或 config.toml 把它改到某个共享目录。
+# 接收落点：默认放在 fpk 声明的 data-share 共享目录下（默认子目录 通传接收），
+# 用户在文件管理器可见；没有共享目录时才退回应用数据目录下的 received/。
 RECV_DEFAULT="${DATA_DIR}/received"
 
 mkdir -p "${DATA_DIR}" "${DATA_DIR}/identity" "${DATA_DIR}/logs" "${DATA_DIR}/queue" "${RECV_DEFAULT}" 2>/dev/null
@@ -46,12 +46,26 @@ if [ -s "${DATA_DIR}/.install-trust" ]; then
     _t="$(head -n1 "${DATA_DIR}/.install-trust" 2>/dev/null | tr -d '\r' | sed 's/[[:space:]]*$//')"
     [ "${_t}" = "open" ] && TRUST_MODE="open"
 fi
+# 传输端口：安装向导可选，缺省 28718（管理页固定 28719）。只接受 1024–65534 且不与管理页冲突的整数。
+XFER_PORT=28718
+WEB_PORT=28719
+if [ -s "${DATA_DIR}/.install-port" ]; then
+    _p="$(head -n1 "${DATA_DIR}/.install-port" 2>/dev/null | tr -d '\r' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+    case "${_p}" in
+        ''|*[!0-9]*) ;;
+        *)
+            if [ "${_p}" -ge 1024 ] && [ "${_p}" -le 65534 ] && [ "${_p}" -ne "${WEB_PORT}" ]; then
+                XFER_PORT="${_p}"
+            fi
+            ;;
+    esac
+fi
 if [ ! -f "${CFG}" ]; then
     cat > "${CFG}" <<CFG
 # 通传守护进程配置（应用中心生成，可直接编辑，改完 ./cmd/main restart 生效）
 alias = "通传NAS"
-listen = "0.0.0.0:53318"
-manage = "0.0.0.0:53319"
+listen = "0.0.0.0:${XFER_PORT}"
+manage = "0.0.0.0:${WEB_PORT}"
 # 接收落点：数据共享目录下的子目录（首次安装可命名）。要改就改这里并让 allow 同步。
 destination = "${DEST}"
 allow = ["${DEST}"]
@@ -68,6 +82,26 @@ streams = 4
 hash_cache = true
 CFG
     chmod 600 "${CFG}"
+fi
+
+# 升级迁移：老版本默认端口 53318/53319 → 新默认 28718/28719；安装向导选了自定义传输端口则一并落盘。
+if [ -f "${CFG}" ]; then
+    _l="$(sed -n 's/^listen[[:space:]]*=[[:space:]]*"\(.*\)"/\1/p' "${CFG}" 2>/dev/null | head -n1)"
+    if [ "${_l}" = "0.0.0.0:53318" ]; then
+        sed -i "s#^listen[[:space:]]*=.*#listen = \"0.0.0.0:${XFER_PORT}\"#" "${CFG}" 2>/dev/null \
+            && echo "传输端口已从 53318 迁到 ${XFER_PORT}"
+    fi
+    _m="$(sed -n 's/^manage[[:space:]]*=[[:space:]]*"\(.*\)"/\1/p' "${CFG}" 2>/dev/null | head -n1)"
+    if [ "${_m}" = "0.0.0.0:53319" ]; then
+        sed -i "s#^manage[[:space:]]*=.*#manage = \"0.0.0.0:${WEB_PORT}\"#" "${CFG}" 2>/dev/null \
+            && echo "管理页端口已从 53319 迁到 ${WEB_PORT}"
+    fi
+    if [ -s "${DATA_DIR}/.install-port" ]; then
+        if sed -i "s#^listen[[:space:]]*=.*#listen = \"0.0.0.0:${XFER_PORT}\"#" "${CFG}" 2>/dev/null; then
+            echo "已应用安装向导的传输端口: ${XFER_PORT}"
+            mv -f "${DATA_DIR}/.install-port" "${DATA_DIR}/.install-port.done" 2>/dev/null || true
+        fi
+    fi
 fi
 
 # 升级迁移：已有配置但旧落点不可写（如从 root 部署/私有卷迁来），自动改到共享目录，避免无法接收。
@@ -103,8 +137,8 @@ report() {
     local ip
     ip="$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -n1)"
     [ -n "${ip}" ] || ip="NAS的地址"
-    echo "  传输端口:   ${ip}:53318（TCP+UDP）"
-    echo "  管理页:     http://${ip}:53319/（首次打开设置管理密码，之后密码登录）"
+    echo "  传输端口:   ${ip}:${XFER_PORT}（TCP+UDP）"
+    echo "  管理页:     http://${ip}:${WEB_PORT}/（首次打开设置管理密码，之后密码登录）"
     echo "  接收落点:   $(cur_dest)（可在 ${CFG} 或管理页改）"
     echo "  数据目录:   ${DATA_DIR}"
 }
@@ -121,7 +155,7 @@ start() {
         running || { sleep 1; continue; }
         # 进程在且端口就绪即算起来（有 curl 就探一下 /api/health，没有就直接放过）
         if command -v curl >/dev/null 2>&1; then
-            curl -fsS -o /dev/null "http://127.0.0.1:53319/api/health" 2>/dev/null && break
+            curl -fsS -o /dev/null "http://127.0.0.1:${WEB_PORT}/api/health" 2>/dev/null && break
         else
             break
         fi
@@ -152,3 +186,4 @@ case "${1:-start}" in
     restart) stop; sleep 1; start ;;
     *) echo "Usage: $0 {start|stop|status|restart}"; exit 1 ;;
 esac
+

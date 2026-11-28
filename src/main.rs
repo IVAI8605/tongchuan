@@ -348,7 +348,10 @@ fn trust_cmd(args: &[String]) -> io::Result<()> {
 }
 
 fn port_of(addr: &str) -> u16 {
-    addr.rsplit(':').next().and_then(|s| s.parse().ok()).unwrap_or(53318)
+    addr.rsplit(':')
+        .next()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(discover::DISCOVERY_PORT)
 }
 
 /// `tc send --to 192.168.95.100` 也要能用：用户从 `tc discover` 复制主机名、或手打 NAS 地址时
@@ -1768,12 +1771,12 @@ mod tests {
     /// 不带端口时补默认端口，否则底层会报 invalid socket address。
     #[test]
     fn normalize_to_adds_default_port() {
-        assert_eq!(normalize_to("192.168.95.100"), "192.168.95.100:53318");
+        assert_eq!(normalize_to("192.168.95.100"), "192.168.95.100:28718");
         assert_eq!(normalize_to("192.168.95.100:54418"), "192.168.95.100:54418");
-        assert_eq!(normalize_to(" 192.168.95.100 "), "192.168.95.100:53318");
+        assert_eq!(normalize_to(" 192.168.95.100 "), "192.168.95.100:28718");
         // 端口不是数字时按缺端口处理，不能当成合法端口放过
-        assert_eq!(normalize_to("192.168.95.100:abc"), "192.168.95.100:abc:53318");
-        assert_eq!(port_of("192.168.95.100"), 53318);
+        assert_eq!(normalize_to("192.168.95.100:abc"), "192.168.95.100:abc:28718");
+        assert_eq!(port_of("192.168.95.100"), 28718);
     }
 
     /// 同一指纹的多个地址只留一条，并优先真实局域网地址。
@@ -1791,3 +1794,4 @@ mod tests {
         assert_eq!(out[1].addr, "192.168.95.100:53318");
     }
 }
+

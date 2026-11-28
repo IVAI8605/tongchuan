@@ -1,0 +1,592 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>通传 · 管理</title>
+<style>
+:root{
+  --bg:#f5f6f3; --surface:#fff; --ink:#18201c; --muted:#5f6b64;
+  --line:#dfe4df; --accent:#1f6f5c; --accent-dark:#185a4b; --accent-soft:#e7f1ec;
+  --warn:#9a5b23; --danger:#b3261e;
+  --font:system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;
+  --mono:ui-monospace,"Cascadia Mono",Consolas,monospace;
+  --gap:18px; --radius:16px; --radius-sm:9px;
+  --shadow:0 14px 38px rgba(24,40,32,.08);
+}
+html,body{overflow-x:clip;margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 var(--font)}
+body{padding:28px 20px 56px}
+body.guide-open{overflow:hidden}
+.wrap{max-width:880px;margin:0 auto}
+header{display:flex;flex-wrap:wrap;align-items:flex-end;gap:14px;padding-bottom:18px;margin-bottom:20px;border-bottom:1px solid var(--line)}
+.brand h1{font-size:25px;font-weight:650;margin:0 0 2px;letter-spacing:-.01em}
+.brand p{margin:0;color:var(--muted);font-size:13px}
+.header-meta{display:flex;align-items:center;gap:10px;margin-left:auto}
+.version{color:var(--muted);font-size:13px}
+.overview{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:0;border-bottom:1px solid var(--line);padding:0 2px 18px;margin-bottom:var(--gap)}
+.stat{padding:0 16px;border-left:1px solid var(--line);min-width:0}
+.stat:first-child{padding-left:0;border-left:0}
+.stat .label{display:block;color:var(--muted);font-size:12px;margin-bottom:2px}
+.stat strong{font-size:15px;font-weight:550;overflow-wrap:anywhere}
+section,.panel{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:22px;margin-bottom:var(--gap)}
+.section-head{margin-bottom:16px}
+.section-head h2{font-size:16px;font-weight:650;margin:0 0 3px;display:flex;align-items:center;gap:10px}
+.section-head .hint{margin:0}
+h3{font-size:14px;font-weight:600;margin:18px 0 8px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(0,1fr));gap:14px}
+.item{min-width:0}
+.row .item{flex:1 1 200px;min-width:160px}
+.label{display:block;color:var(--muted);font-size:12px;margin-bottom:4px}
+.value{font-size:15px;overflow-wrap:break-word;min-width:0}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{text-align:left;padding:9px 8px;border-bottom:1px solid var(--line);overflow-wrap:break-word;vertical-align:top}
+th{color:var(--muted);font-weight:500;font-size:12px}
+td button{padding:4px 10px;font-size:12px;border-radius:6px}
+pre{font:13px/1.6 var(--mono);white-space:pre-wrap;word-break:break-word;max-height:300px;overflow:auto;margin:0;color:var(--ink);background:#f8faf8;border:1px solid var(--line);border-radius:12px;padding:14px}
+button,input,select{font:inherit;color:var(--ink)}
+select,input[type=text],input[type=password]{border:1px solid var(--line);border-radius:var(--radius-sm);padding:9px 11px;background:var(--surface);max-width:100%}
+input[type=text],input[type=password]{width:100%;box-sizing:border-box}
+input[type=checkbox]{accent-color:var(--accent);width:16px;height:16px;vertical-align:middle}
+button{background:var(--accent);color:#fff;border:1px solid transparent;border-radius:var(--radius-sm);padding:9px 16px;cursor:pointer;white-space:nowrap}
+button:hover{background:var(--accent-dark)}
+button.ghost{background:var(--surface);color:var(--ink);border-color:var(--line)}
+button.ghost:hover{background:var(--bg)}
+button.quiet{background:transparent;color:var(--accent);border:0;padding:5px 8px}
+button.quiet:hover{background:var(--accent-soft)}
+button:disabled{opacity:.45;cursor:not-allowed}
+button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:end}
+.hint{color:var(--muted);font-size:13px;margin-top:8px}
+.empty{color:var(--muted);font-size:14px}
+.checkline{display:flex;gap:9px;align-items:flex-start;font-size:13px;color:var(--muted);margin-top:12px}
+.checkline strong{color:var(--ink);font-weight:550}
+details.panel{padding:0;overflow:hidden}
+details.panel summary{list-style:none;cursor:pointer;padding:18px 22px;display:flex;align-items:baseline;gap:12px}
+details.panel summary::-webkit-details-marker{display:none}
+details.panel summary strong{font-size:16px;font-weight:650}
+details.panel summary .summary-hint{color:var(--muted);font-size:13px;margin-left:auto}
+details.panel summary::after{content:"＋";color:var(--muted);font-size:15px}
+details[open] summary::after{content:"－"}
+.panel-body{padding:0 22px 22px;border-top:1px solid var(--line);padding-top:16px}
+#dropWrap{margin-top:12px;padding:12px 14px;border:1px dashed var(--line);border-radius:12px}
+#dropList{list-style:none;margin:0;padding:0}
+#dropList li{display:flex;align-items:center;gap:8px;padding:6px 9px;border:1px solid var(--line);border-radius:8px;background:var(--bg);margin-top:6px;font-size:13px;overflow-wrap:anywhere}
+#dropList li span{flex:1;min-width:0}
+#dropList li button{background:var(--surface);color:var(--muted);border:1px solid var(--line);padding:2px 10px;font-size:12px}
+#dropWrap.dragover{border-color:var(--accent);background:var(--accent-soft)}
+.guide-entry{display:flex;align-items:center;gap:14px;flex-wrap:wrap;border-top:1px solid var(--line);margin-top:18px;padding-top:16px}
+.guide-entry div{flex:1;min-width:200px}
+.guide-entry strong{font-size:14px}
+.guide-entry .hint{margin:2px 0 0}
+.privacy-note{margin:18px 2px 0;padding-top:14px;border-top:1px solid var(--line);font-size:12px;color:var(--muted)}
+.guide-mask{position:fixed;inset:0;background:rgba(16,24,20,.46);z-index:80;display:flex;align-items:center;justify-content:center;padding:20px}
+.guide-card{background:var(--surface);width:min(480px,100%);max-height:90vh;overflow:auto;border:1px solid var(--line);border-radius:20px;padding:26px;box-shadow:var(--shadow)}
+.guide-kicker{display:flex;justify-content:space-between;color:var(--accent);font-size:12px;font-weight:600;letter-spacing:.04em;text-transform:uppercase}
+.guide-card h2{font-size:21px;line-height:1.35;margin:10px 0 8px}
+.guide-card p{color:var(--muted);font-size:14px;margin:0}
+.guide-points{margin:16px 0 0;padding:0;list-style:none;display:grid;gap:9px}
+.guide-points li{display:flex;gap:9px;font-size:13px;line-height:1.55;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:9px 11px}
+.guide-points li::before{content:"";width:5px;height:5px;border-radius:50%;background:var(--accent);flex:0 0 auto;margin-top:8px}
+.guide-dots{display:flex;gap:6px;margin:18px 0}
+.guide-dots span{width:7px;height:7px;border-radius:50%;background:var(--line)}
+.guide-dots span.active{background:var(--accent)}
+.guide-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.guide-actions .spacer{flex:1}
+[hidden]{display:none!important}
+@media (max-width:700px){
+  body{padding:20px 14px 44px}
+  .overview{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 0}
+  .stat{padding:0 12px}
+  .stat:nth-child(odd){padding-left:0;border-left:0}
+  header{align-items:flex-start}
+  .header-meta{margin-left:0}
+  section,.panel{padding:18px}
+  .panel-body{padding:0 18px 18px}
+  details.panel summary{padding:16px 18px}
+  .row .item{flex-basis:100%}
+}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+  <div class="brand"><h1>通传</h1><p>局域网文件互传</p></div>
+  <div class="header-meta"><span class="version" id="ver">加载中</span><button id="qrTop" class="ghost" title="展示本机配对二维码">展示二维码</button></div>
+</header>
+
+<div class="overview" aria-label="运行概览">
+  <div class="stat"><span class="label">设备名称</span><strong id="alias">—</strong></div>
+  <div class="stat"><span class="label">传输监听</span><strong id="listen">—</strong></div>
+  <div class="stat"><span class="label">运行时长</span><strong id="uptime">—</strong></div>
+  <div class="stat"><span class="label">当前</span><strong id="current">空闲</strong></div>
+</div>
+
+<section>
+  <div class="section-head"><h2>发送</h2><p class="hint">选设备，选路径，点发送；也可以把文件或文件夹直接拖进窗口。</p></div>
+  <div class="row">
+    <div class="item" style="flex:1"><span class="label">目标设备</span><select id="sendTarget" style="width:100%"><option value="">加载中</option></select></div>
+    <button id="sendReload" class="ghost">刷新设备</button>
+  </div>
+  <div class="row mt">
+    <div class="item" style="flex:1"><span class="label">要发送的目录 / 文件</span><input type="text" id="sendPath" style="width:100%" placeholder="例如 C:\照片"></div>
+    <button id="sendBrowse" class="ghost">浏览…</button>
+    <button id="sendGo">发送</button>
+  </div>
+  <label class="checkline"><input type="checkbox" id="sendForce"><span><strong>强制重传</strong> 忽略接收端已有文件，本次全部重传；同名旧文件改名让位，不删除。</span></label>
+  <div id="dropWrap">
+    <span class="label">拖入的路径（可多个，合并成一次传输）</span>
+    <ul id="dropList"></ul>
+    <p class="empty" id="dropEmpty" style="margin:6px 0 0">把文件 / 文件夹直接拖到窗口里就加到这里；连同上方输入框的路径一起发送。</p>
+  </div>
+  <div id="browseMask" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.35);z-index:50"></div>
+  <div id="browse" style="display:none;position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);width:min(560px,92vw);max-height:82vh;overflow:auto;background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:20px;box-shadow:var(--shadow);z-index:51">
+    <div style="display:flex;align-items:center;gap:8px;margin-bottom:10px">
+      <strong style="font-size:15px">选择目录 / 文件</strong>
+      <button id="browseClose" class="quiet" style="margin-left:auto">关闭</button>
+    </div>
+    <div class="hint" id="browsePath" style="margin-bottom:8px">—</div>
+    <div style="display:flex;gap:8px;margin-bottom:8px">
+      <button id="browseUp" class="ghost">上级</button>
+      <button id="browsePick" class="ghost">选这个目录</button>
+    </div>
+    <div class="hint" style="margin-bottom:8px">目录点进去继续翻，文件点一下填进上面的发送框</div>
+    <div id="browseList" style="max-height:52vh;overflow:auto"></div>
+  </div>
+  <p class="hint" id="sendMsg">选好设备与目录 / 文件后点发送；重复发送时，接收端会按内容跳过已经有的文件。</p>
+  <p class="hint" id="sendProgress" style="display:none"></p>
+  <button id="sendRetry" class="ghost" style="display:none;margin-top:8px">重试</button>
+</section>
+
+<details class="panel">
+  <summary><strong>设备与状态</strong><span class="summary-hint">证书指纹、已发现设备</span></summary>
+  <div class="panel-body">
+    <div class="grid">
+      <div class="item"><span class="label">证书指纹</span><div class="value" id="fp">—</div></div>
+    </div>
+    <h3>已发现设备</h3>
+    <table><thead><tr><th>名称</th><th>地址</th><th>最近可见</th></tr></thead><tbody id="peers"><tr><td colspan="3" class="empty">暂无</td></tr></tbody></table>
+  </div>
+</details>
+
+<details class="panel">
+  <summary><strong>记录</strong><span class="summary-hint">近 2 天 · 历史与日志</span></summary>
+  <div class="panel-body">
+    <table><thead><tr><th>时间</th><th>来源</th><th>落点</th><th>文件数</th><th>字节</th><th>结果</th></tr></thead><tbody id="history"><tr><td colspan="6" class="empty">暂无</td></tr></tbody></table>
+    <h3>运行日志</h3>
+    <pre id="logs">加载中</pre>
+  </div>
+</details>
+
+<section>
+  <div class="section-head">
+    <h2>安全 <button id="secToggle" class="quiet" style="margin-left:auto">展开</button></h2>
+    <p class="hint">默认开启严格配对（closed，需配对/批准）：陌生设备需批准后才能写入。展开这里管理信任设备与配对二维码。</p>
+  </div>
+  <div id="secBody" style="display:none">
+    <div class="row"><label><input type="checkbox" id="strictMode"> 严格配对模式（默认开启：closed，需指纹/配对；关闭则同网段发现即可传，仅限自用侧载）</label></div>
+    <h3 style="margin-top:8px">发送时配对码（可选）</h3>
+    <div class="row"><div class="item" style="flex:1"><span class="label">配对码</span><input type="text" id="sendPair" placeholder="对端要求配对码时才填，仅本次使用"></div></div>
+    <h3>信任设备</h3>
+    <p class="hint" id="trustMode">加载中</p>
+    <table><thead><tr><th>别名</th><th>指纹</th><th>来源</th><th>首次批准</th><th>操作</th></tr></thead><tbody id="trust"><tr><td colspan="5" class="empty">加载中</td></tr></tbody></table>
+    <h3>待确认设备</h3>
+    <p class="hint">closed 模式下被拒绝、尚未批准的来源设备会出现在这里；批准后从列表消失。</p>
+    <table><thead><tr><th>来源设备</th><th>指纹</th><th>最近尝试</th><th>原因</th><th>操作</th></tr></thead><tbody id="pending"><tr><td colspan="5" class="empty">加载中</td></tr></tbody></table>
+    <div class="row mt">
+      <div class="item"><span class="label">手动批准指纹</span><input type="text" id="newFp" placeholder="64 位十六进制指纹"></div>
+      <div class="item"><span class="label">别名</span><input type="text" id="newAlias" placeholder="可选，如 客厅笔记本"></div>
+      <button id="approve">批准</button>
+    </div>
+    <p class="hint" id="trustMsg">信任表只追加事件，撤销不会删除历史行；撤销后下一场会话即按新状态判定。</p>
+    <h3 style="margin-top:18px">配对（扫码）</h3>
+    <p class="hint">让对方用手机「扫二维码」直接配对，扫完就能发文件，不必再在信任表里手动批准。</p>
+    <div class="row">
+      <div class="item" style="flex:1"><span class="label">本机地址（自动判断，多网卡时改成对方能连到的那个）</span><input type="text" id="pairAddr" style="width:100%" placeholder="例如 192.168.1.23:28718"></div>
+      <button id="pairGen">生成二维码</button>
+      <button id="pairRevoke" class="ghost">立即作废</button>
+    </div>
+    <div id="pairBox" class="mt" style="display:none">
+      <div id="pairQr" style="width:224px;height:224px;background:#fff;border:1px solid var(--line);border-radius:10px;padding:6px"></div>
+      <p class="hint" id="pairInfo">—</p>
+    </div>
+    <p class="hint" id="pairMsg">尚未生成二维码。有效期 10 分钟，只能配一台设备；关闭本页不影响它继续可用。</p>
+  </div>
+</section>
+
+<section>
+  <div class="section-head"><h2>设置</h2><p class="hint">修改后立即生效，写入配置文件。</p></div>
+  <div class="row">
+    <div class="item" style="flex:1 1 260px"><span class="label">设备别名</span><input type="text" id="setAlias" style="width:100%"></div>
+    <button id="save">保存</button>
+  </div>
+  <div class="row mt">
+    <div class="item" style="flex:1"><label><input type="checkbox" id="setAuto"> 自动接收（已配对设备）</label></div>
+  </div>
+  <p class="hint" id="saveMsg">修改后立即生效，写入配置文件。</p>
+  <div class="guide-entry">
+    <div><strong>第一次用通传？</strong><p class="hint">三步说明发送、接收和配对，随时可以再看。</p></div>
+    <button id="guideOpen" class="ghost">再看一次使用引导</button>
+  </div>
+</section>
+
+<p class="privacy-note">权限与隐私：只监听传输和管理两个端口，只写入你选择的接收目录；不扫描其他目录，不上传云端。文件只在你和对方设备之间传输。</p>
+
+</div>
+
+<div id="guideMask" class="guide-mask" hidden>
+  <div class="guide-card" role="dialog" aria-modal="true" aria-labelledby="guideTitle">
+    <div class="guide-kicker"><span>使用引导</span><span id="guideCount">1 / 3</span></div>
+    <h2 id="guideTitle">发文件</h2>
+    <p id="guideBody"></p>
+    <ul id="guidePoints" class="guide-points"></ul>
+    <div id="guideDots" class="guide-dots"></div>
+    <div class="guide-actions">
+      <button id="guideSkip" class="quiet">跳过</button>
+      <span class="spacer"></span>
+      <button id="guidePrev" class="ghost">上一步</button>
+      <button id="guideNext">下一步</button>
+    </div>
+  </div>
+</div>
+
+<script>
+function esc(s){return String(s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
+function ts(v){var d=new Date(v*1000);return d.toLocaleString('zh-CN',{hour12:false})}
+function fill(id,v){document.getElementById(id).textContent=v}
+function rows(target,list,cols,empty){
+  var el=document.getElementById(target);
+  if(!list.length){el.innerHTML='<tr><td colspan="'+cols+'" class="empty">暂无</td></tr>';return}
+  el.innerHTML=list.map(function(r){return '<tr>'+r.map(function(c){return '<td>'+esc(c)+'</td>'}).join('')+'</tr>'}).join('')
+}
+function status(){
+  // 接口字段一律 snake_case（与 /api/history、/api/trust 保持一致），
+  // 这里写成 camelCase 会拿到 undefined：时长显示 NaN、勾选框永远打不上勾
+  fetch('/api/status').then(function(r){return r.json()}).then(function(s){
+    fill('ver','v'+s.version+' · 在线');fill('alias',s.alias);fill('listen',s.listen);
+    fill('uptime',Math.floor(s.uptime_secs/60)+' 分钟');fill('fp',s.fingerprint.slice(0,16)+'…');
+    fill('current',s.current?'正在接收':'监听中，等待连接');
+    rows('peers',s.peers.map(function(p){return [p.name,p.addr,ts(p.last_seen)]}),3);
+    document.getElementById('setAlias').value=s.alias;
+    document.getElementById('setAuto').checked=s.auto_accept;
+  }).catch(function(){fill('ver','接口不可用')})
+}
+function history(){
+  fetch('/api/history').then(function(r){return r.json()}).then(function(h){
+    // 旧历史行没有来源/落点，按空值显示为「—」，不能因为缺字段就整行不显示
+    rows('history',h.slice().reverse().map(function(e){
+      var src=e.peer_name||'—';
+      if(e.peer_addr)src+=' ('+e.peer_addr+')';
+      if(e.peer_platform)src+=' · '+e.peer_platform;
+      return [ts(e.ts),src,(e.roots&&e.roots.length?e.roots.join(', '):'—'),e.files,e.bytes,e.verified?'完成':'未完成'];
+    }),6)
+  })
+}
+function logs(){
+  fetch('/api/logs').then(function(r){return r.json()}).then(function(l){
+    fill('logs',l.length?l.map(function(x){return ts(x[0])+' ['+x[1]+'] '+x[2]}).join('\n'):'暂无')
+  })
+}
+function trust(){
+  fetch('/api/trust').then(function(r){return r.json()}).then(function(t){
+    fill('trustMode','当前模式：'+t.mode+(t.mode==='open'?'（排障用，未信任设备也可发送，切换已记日志）':'（只放行信任表内的设备）'));
+    var el=document.getElementById('trust');
+    if(!t.peers.length){
+      el.innerHTML='<tr><td colspan="5" class="empty">信任表为空，可在下方批准，或用 tc trust approve</td></tr>'
+    }else{
+      el.innerHTML=t.peers.map(function(p){
+        var name=p.alias||p.name||'未命名';
+        return '<tr><td>'+esc(name)+'</td><td title="'+esc(p.fp)+'">'+esc(p.fp.slice(0,16))+'…</td><td>'+esc(p.added_by||'—')+'</td><td>'+ts(p.first_seen)+'</td>'
+          +'<td><button data-act="rename" data-fp="'+esc(p.fp)+'">改名</button> <button data-act="revoke" data-fp="'+esc(p.fp)+'">撤销</button></td></tr>'
+      }).join('')
+    }
+    var pe=document.getElementById('pending');
+    if(!t.pending||!t.pending.length){
+      pe.innerHTML='<tr><td colspan="5" class="empty">暂无被拒尝试</td></tr>'
+    }else{
+      pe.innerHTML=t.pending.map(function(x){
+        var name=x.name||'未命名';
+        if(x.platform)name+=' · '+x.platform;
+        return '<tr><td>'+esc(name)+'</td><td title="'+esc(x.fp)+'">'+esc(x.fp.slice(0,16))+'…</td><td>'+ts(x.ts)+'</td><td>'+esc(x.note||'—')+'</td>'
+          +'<td><button data-act="approve" data-fp="'+esc(x.fp)+'">批准</button></td></tr>'
+      }).join('')
+    }
+  }).catch(function(){fill('trustMode','信任接口不可用')})
+}
+function postTrust(body,msg){
+  fetch('/api/trust',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
+    .then(function(r){return r.json()}).then(function(j){
+      fill(msg||'trustMsg',j.ok?(j.message||'已生效'):(j.error||'未生效'))
+      trust()
+    }).catch(function(){fill(msg||'trustMsg','请求失败')})
+}
+document.getElementById('trust').addEventListener('click',function(e){
+  var b=e.target.closest('button[data-act]');if(!b)return
+  var fp=b.getAttribute('data-fp'),act=b.getAttribute('data-act')
+  if(act==='rename'){
+    var a=prompt('新的别名（留空取消）');if(!a)return
+    postTrust({action:'rename',fp:fp,alias:a})
+  }else{
+    if(!confirm('撤销后这台设备下次发送会被拒绝，确定？'))return
+    postTrust({action:'revoke',fp:fp})
+  }
+})
+document.getElementById('pending').addEventListener('click',function(e){
+  var b=e.target.closest('button[data-act="approve"]');if(!b)return
+  postTrust({action:'approve',fp:b.getAttribute('data-fp'),alias:''})
+})
+document.getElementById('approve').addEventListener('click',function(){
+  var fp=document.getElementById('newFp').value.trim()
+  if(!fp){fill('trustMsg','请先填指纹');return}
+  postTrust({action:'approve',fp:fp,alias:document.getElementById('newAlias').value.trim()})
+})
+document.getElementById('save').addEventListener('click',function(){
+  fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({alias:document.getElementById('setAlias').value,autoAccept:document.getElementById('setAuto').checked})})
+    .then(function(r){fill('saveMsg',r.ok?'已保存':'保存失败')})
+})
+// ---- 发送区（v0.10）：设备来自 /api/status，目录浏览走 /api/fs，进度轮询 /api/send/status ----
+var sendPeers=[],browseCur='',browseParent='',lastSend=null
+function loadTargets(){
+  fetch('/api/status').then(function(r){return r.json()}).then(function(s){
+    var keep=document.getElementById('sendTarget').value
+    sendPeers=s.peers||[]
+    var el=document.getElementById('sendTarget')
+    if(!sendPeers.length){el.innerHTML='<option value="">（未发现设备，点「刷新设备」）</option>';return}
+    el.innerHTML=sendPeers.map(function(p,i){return '<option value="'+i+'">'+esc(p.name)+' · '+esc(p.addr)+'</option>'}).join('')
+    if(keep!==''&&el.querySelector('option[value="'+keep+'"]'))el.value=keep
+  }).catch(function(){})
+}
+function browse(p){
+  var box=document.getElementById('browse')
+  // v0.13.6：目录树改成弹窗，打开时同时铺一层遮罩，点遮罩即关闭
+  document.getElementById('browseMask').style.display='block'
+  box.style.display='block'
+  fill('browsePath','正在读取…')
+  fetch('/api/fs?path='+encodeURIComponent(p||'')).then(function(r){return r.json()}).then(function(j){
+    if(j.error){fill('browsePath','读取失败');fill('sendMsg','目录读取失败：'+j.error+'（可直接在输入框手输路径）');return}
+    browseCur=j.path||''
+    // 上级路径直接用后端算好的 parent：前端自己截字符串会在「D:\」这类根路径上截错
+    browseParent=j.parent||''
+    fill('browsePath',browseCur||'（磁盘 / 根目录）')
+    document.getElementById('browseUp').style.display=browseParent?'inline-block':'none'
+    var el=document.getElementById('browseList')
+    var ds=j.dirs||[],fs=j.files||[],parts=[]
+    if(ds.length)parts.push(ds.map(function(d){
+      // 后端给了显示名就用它（盘符会带卷标，如「D: 仓库」），否则退回路径最后一段
+      var name=(j.labels&&j.labels[d])?j.labels[d]:(d.replace(/[\\/]+$/,'').split(/[\\/]/).pop()||d)
+      return '<div style="margin:4px 0"><button data-dir="'+esc(d)+'" style="width:100%;text-align:left;background:var(--accent-soft);color:var(--ink)">'+esc(name)+'</button></div>'
+    }).join(''))
+    if(fs.length)parts.push(fs.map(function(f){
+      var name=f.split(/[\\/]/).pop()||f
+      return '<div style="margin:4px 0"><button data-file="'+esc(f)+'" style="width:100%;text-align:left;background:var(--surface);color:var(--ink);border:1px solid var(--line)">'+esc(name)+'</button></div>'
+    }).join(''))
+    el.innerHTML=parts.length?parts.join(''):'<p class="empty">没有子目录或文件</p>'
+  }).catch(function(){fill('browsePath','读取失败');fill('sendMsg','目录读取失败，可直接在输入框手输路径')})
+}
+function closeBrowse(){
+  document.getElementById('browse').style.display='none'
+  document.getElementById('browseMask').style.display='none'
+}
+// v1.4.1：桌面端把拖进窗口的文件/文件夹通过 window.tcDrop 交给页面排队。
+// 没装桌面壳（用浏览器打开管理页）时这个函数不会被调用，页面照旧可用。
+var dropPaths=[]
+function renderDrop(){
+  var el=document.getElementById('dropList'),empty=document.getElementById('dropEmpty')
+  if(!el||!empty)return
+  el.innerHTML=dropPaths.map(function(p,i){
+    return '<li><span title="'+esc(p)+'">'+esc(p)+'</span><button data-drop="'+i+'" title="从待发送里移除">移除</button></li>'
+  }).join('')
+  empty.style.display=dropPaths.length?'none':'block'
+}
+window.tcDrop=function(paths){
+  if(!paths)return
+  if(typeof paths==='string')paths=[paths]
+  var added=0
+  for(var i=0;i<paths.length;i++){
+    var p=String(paths[i]||'').trim()
+    if(!p||dropPaths.indexOf(p)>=0)continue
+    dropPaths.push(p);added++
+  }
+  renderDrop()
+  if(added)fill('sendMsg','已加入 '+added+' 个路径，待发送共 '+dropPaths.length+' 个')
+}
+function startSend(addr,fp,paths,force){
+  if(typeof paths==='string')paths=[paths]
+  lastSend={addr:addr,fp:fp,paths:paths.slice(),force:!!force}
+  var pair=document.getElementById('sendPair').value.trim()
+  var payload={to:addr,fp:fp,paths:paths}
+  if(pair)payload.pairCode=pair
+  if(force)payload.force=true
+  fetch('/api/send',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify(payload)})
+    .then(function(r){return r.json()}).then(function(j){
+      if(j.ok){
+        fill('sendMsg','已开始发送到 '+addr+'：'+paths.length+' 个路径')
+        dropPaths=[];renderDrop()
+        document.getElementById('sendPath').value=''
+      }else{
+        fill('sendMsg','无法开始：'+(j.error||'未知原因'))
+      }
+    }).catch(function(){fill('sendMsg','请求失败')})
+}
+function sendStatus(){
+  fetch('/api/send/status').then(function(r){return r.json()}).then(function(j){
+    var box=document.getElementById('sendProgress'),retry=document.getElementById('sendRetry')
+    if(!j){box.style.display='none';retry.style.display='none';return}
+    box.style.display='block'
+    var mb=function(n){return (n/1048576).toFixed(1)+' MB'}
+    var line
+    if(j.phase==='scanning'){line='扫描中：'+j.files+' 个文件'+(j.total_bytes?' / '+mb(j.total_bytes):'')+'（正在算校验值）'}
+    else if(j.phase==='sending'){line='传输中 '+j.percent+'% · '+mb(j.bytes_sent)+' / '+mb(j.total_bytes)+(j.speed_bps?' · '+(j.speed_bps/1048576).toFixed(1)+' MB/s':'')}
+    else if(j.phase==='done'){line='已完成：'+j.files+' 个文件 / '+mb(j.total_bytes)+(j.files_skipped?'（接收端增量跳过 '+j.files_skipped+' 个）':'')}
+    else{line='失败：'+(j.reason||'未知原因')}
+    fill('sendProgress',line)
+    retry.style.display=(j.phase==='failed'&&lastSend)?'inline-block':'none'
+  }).catch(function(){})
+}
+document.getElementById('sendReload').addEventListener('click',function(){
+  var el=document.getElementById('sendTarget')
+  // 先给即时反馈：发现要等一个广播周期，没有提示会像按钮坏了（v0.13.1 修）
+  el.innerHTML='<option value="">正在发现设备（最多 6 秒）…</option>'
+  fill('sendMsg','正在监听局域网内的设备公告…')
+  fetch('/api/discover').then(function(r){return r.json()}).then(function(list){
+    if(!list||!list.length){
+      fill('sendMsg','未发现设备：确认对端已开启接收、与本品在同一局域网，且防火墙放行 UDP 28718')
+    }else{
+      fill('sendMsg','发现 '+list.length+' 台设备')
+    }
+    loadTargets()
+  }).catch(function(){fill('sendMsg','发现请求失败');loadTargets()})
+})
+document.getElementById('sendBrowse').addEventListener('click',function(){
+  browse(document.getElementById('sendPath').value.trim())
+})
+document.getElementById('browseClose').addEventListener('click',closeBrowse)
+document.getElementById('browseMask').addEventListener('click',closeBrowse)
+document.getElementById('browseUp').addEventListener('click',function(){browse(browseParent)})
+document.getElementById('browsePick').addEventListener('click',function(){
+  document.getElementById('sendPath').value=browseCur
+  closeBrowse()
+})
+document.getElementById('browseList').addEventListener('click',function(e){
+  var f=e.target.closest('button[data-file]')
+  if(f){
+    var p=f.getAttribute('data-file')
+    document.getElementById('sendPath').value=p
+    fill('sendMsg','已选文件：'+p)
+    closeBrowse()
+    return
+  }
+  var b=e.target.closest('button[data-dir]');if(!b)return
+  browse(b.getAttribute('data-dir'))
+})
+document.getElementById('sendGo').addEventListener('click',function(){
+  var p=sendPeers[document.getElementById('sendTarget').value]
+  if(!p){fill('sendMsg','先选一台设备（可点「刷新设备」）');return}
+  // 一批 = 拖入的路径 + 输入框里的那一个（去重），一次会话发完
+  var list=dropPaths.slice()
+  var manual=document.getElementById('sendPath').value.trim()
+  if(manual&&list.indexOf(manual)<0)list.push(manual)
+  if(!list.length){fill('sendMsg','先选一个目录或文件，或把文件拖进窗口');return}
+  startSend(p.addr,p.fingerprint,list,document.getElementById('sendForce').checked)
+})
+document.getElementById('dropList').addEventListener('click',function(e){
+  var b=e.target.closest('button[data-drop]');if(!b)return
+  var i=parseInt(b.getAttribute('data-drop'),10)
+  if(!isNaN(i)&&i>=0){dropPaths.splice(i,1);renderDrop()}
+})
+document.getElementById('sendRetry').addEventListener('click',function(){
+  if(lastSend)startSend(lastSend.addr,lastSend.fp,lastSend.paths,lastSend.force)
+})
+// ---- 配对二维码（v0.20）：生成、倒计时、作废 ----
+var pairTimer=null,pairExpires=0
+function pairTick(){
+  var left=Math.max(0,Math.floor(pairExpires-Math.floor(Date.now()/1000)))
+  var m=Math.floor(left/60),s=left%60
+  fill('pairInfo',left>0?('剩余 '+m+':'+('0'+s).slice(-2)+' · 一次性，扫过一次就失效'):'已过期，请重新生成')
+}
+function pairRender(j){
+  var box=document.getElementById('pairBox')
+  if(!j||!j.active){
+    box.style.display='none'
+    fill('pairMsg',(j&&j.reason)?j.reason:'当前没有有效二维码')
+    return
+  }
+  document.getElementById('pairAddr').value=j.addr
+  document.getElementById('pairQr').innerHTML=j.svg
+  pairExpires=j.expires
+  box.style.display='block'
+  pairTick()
+  if(pairTimer)clearInterval(pairTimer)
+  pairTimer=setInterval(pairTick,1000)
+}
+function pairLoad(){
+  fetch('/api/pair').then(function(r){return r.json()}).then(pairRender)
+    .catch(function(){fill('pairMsg','配对接口不可用')})
+}
+document.getElementById('pairGen').addEventListener('click',function(){
+  var addr=document.getElementById('pairAddr').value.trim()
+  fetch('/api/pair',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({addr:addr})})
+    .then(function(r){return r.json()}).then(function(j){
+      if(j.ok){fill('pairMsg','二维码已生成，旧码已失效；给对方扫即可');pairRender(j)}
+      else{fill('pairMsg','生成失败：'+(j.reason||'未知原因'))}
+    }).catch(function(){fill('pairMsg','请求失败')})
+})
+document.getElementById('pairRevoke').addEventListener('click',function(){
+  fetch('/api/pair/revoke',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})
+    .then(function(r){return r.json()}).then(function(j){
+      document.getElementById('pairBox').style.display='none'
+      if(pairTimer){clearInterval(pairTimer);pairTimer=null}
+      fill('pairMsg',j.ok?'二维码已作废，任何人都不能再凭它配对':'作废失败')
+    }).catch(function(){fill('pairMsg','请求失败')})
+})
+document.getElementById('secToggle').addEventListener('click',function(){var b=document.getElementById('secBody');var open=b.style.display!=='none';b.style.display=open?'none':'';this.textContent=open?'展开':'收起'});
+document.getElementById('qrTop').addEventListener('click',function(){var b=document.getElementById('secBody');b.style.display='';document.getElementById('secToggle').textContent='收起';if(!document.getElementById('pairQr').innerHTML){document.getElementById('pairGen').click()}setTimeout(function(){var pb=document.getElementById('pairBox');if(pb)pb.scrollIntoView({behavior:'smooth',block:'center'})},150)});
+var _sm=document.getElementById('strictMode');
+if(_sm){fetch('/api/settings').then(function(r){return r.json()}).then(function(j){_sm.checked=(j.trust_mode==='closed')}).catch(function(){});
+_sm.addEventListener('change',function(){fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({trustMode:_sm.checked?'closed':'open'})}).then(function(r){return r.json()}).then(function(){fill('trustMode','模式：'+(_sm.checked?'严格配对（closed）':'开放（open，发现即可传）'))}).catch(function(){})});}
+status();history();logs();trust();loadTargets();sendStatus();pairLoad()
+setInterval(status,3000);setInterval(function(){history();logs();trust()},10000);setInterval(sendStatus,1000)
+</script>
+<script>
+(function(){
+  var steps=[
+    {title:"发文件",body:"在「发送」里选目标设备，再选目录或文件；也可以直接把文件拖进窗口。",points:["同一 Wi-Fi 下会自动发现已开启接收的设备","点「发送」后，进度显示在发送区下方","同名文件默认跳过，需要覆盖时勾选「强制重传」"]},
+    {title:"收文件",body:"保持通传服务运行，别人发来的文件会落到配置的接收目录。",points:["「记录」里可以展开看历史与运行日志","接收目录由管理页所在设备的配置决定","删除接收目录里的文件不会删掉历史记录"]},
+    {title:"配对与安全",body:"陌生设备第一次连接时，先配对或批准，之后直接发送。",points:["点右上角「展示二维码」，让对方扫码配对","「安全」里可以批准、撤销信任设备","严格配对默认开启，不需要时可手动切换"]}
+  ];
+  var index=0, mask=document.getElementById('guideMask');
+  function mark(){try{localStorage.setItem('tcGuideSeen','1')}catch(e){}}
+  function render(){
+    var s=steps[index];
+    document.getElementById('guideCount').textContent=(index+1)+' / '+steps.length;
+    document.getElementById('guideTitle').textContent=s.title;
+    document.getElementById('guideBody').textContent=s.body;
+    document.getElementById('guidePoints').innerHTML=s.points.map(function(x){return '<li>'+esc(x)+'</li>'}).join('');
+    document.getElementById('guideDots').innerHTML=steps.map(function(_,i){return '<span class="'+(i===index?'active':'')+'"></span>'}).join('');
+    document.getElementById('guidePrev').hidden=index===0;
+    document.getElementById('guideNext').textContent=index===steps.length-1?'开始使用':'下一步';
+  }
+  function open(){
+    index=0;render();mask.hidden=false;document.body.classList.add('guide-open');
+    document.getElementById('guideNext').focus();
+  }
+  function close(){
+    mask.hidden=true;document.body.classList.remove('guide-open');mark();
+  }
+  document.getElementById('guideOpen').addEventListener('click',open);
+  document.getElementById('guideSkip').addEventListener('click',close);
+  document.getElementById('guidePrev').addEventListener('click',function(){if(index>0){index--;render()}});
+  document.getElementById('guideNext').addEventListener('click',function(){
+    if(index<steps.length-1){index++;render()}else{close()}
+  });
+  mask.addEventListener('click',function(e){if(e.target===mask)close()});
+  document.addEventListener('keydown',function(e){if(e.key==='Escape'&&!mask.hidden)close()});
+  var seen=false;try{seen=localStorage.getItem('tcGuideSeen')==='1'}catch(e){}
+  if(!seen)open();
+})();
+</script>
+</body>
+</html>
+

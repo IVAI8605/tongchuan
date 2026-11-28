@@ -354,8 +354,8 @@ fn default_config(data: &std::path::Path) -> String {
     let recv = norm(data.join("received"));
     format!(
         "alias = \"通传PC\"\n\
-         listen = \"0.0.0.0:53318\"\n\
-         manage = \"0.0.0.0:53319\"\n\
+         listen = \"0.0.0.0:28718\"\n\
+         manage = \"0.0.0.0:28719\"\n\
          destination = \"{recv}\"\n\
          allow = [\"{recv}\"]\n\
          identity_dir = \"{id}\"\n\
@@ -427,7 +427,7 @@ fn open_ui(app: &tauri::AppHandle) {
         let _ = w.set_focus();
         return;
     }
-    if let Ok(url) = "http://127.0.0.1:53319/".parse() {
+    if let Ok(url) = "http://127.0.0.1:28719/".parse() {
         let _ = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
             .title("通传 · 管理")
             .inner_size(920.0, 780.0)
@@ -798,3 +798,5 @@ fn main() {
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
+
+

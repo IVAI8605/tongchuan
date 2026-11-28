@@ -26,6 +26,8 @@ data class RecentItem(
     val name: String,
     val sizeText: String,
     val timeText: String,
+    /** 文件是否仍在接收目录里；false 表示用户已手动删除，界面上灰显加删除线。 */
+    val exists: Boolean = true,
 )
 
 /** 信任列表一行：pending=true 表示待确认。 */

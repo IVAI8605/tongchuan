@@ -3,60 +3,53 @@ package com.tongchuan.ui.theme
 import androidx.compose.ui.graphics.Color
 
 /**
- * 2026-11-19 UI 重构：全部颜色只在这里出现一次。
- *
- * seed 沿用重构前的品牌墨绿 #1F6F5C，按 Material 3 的角色拆分（primary / secondary /
- * tertiary / error / surface / outline），深浅两套。重构前散在 MainActivity 里的 7 个
- * 硬编码色（#F4F5F3 / #FFFFFF / #1B1B1B / #6B6B6B / #1F6F5C / #2E7D32 / #9A5B23 /
- * #B3261E）按语义归位，界面代码不再出现十六进制。
- *
- * 新增的 Success / Warning 是 M3 没有的语义槽：原项目的「成功 / 警告」色相保留，
- * 避免状态行在重构后分不清绿与橙。
+ * 2026-11-28 v1.5.0 视觉收敛：
+ * - 去掉原来的蓝灰色 surface（#F6FAFE / #EDF3FB），改成暖白底 + 白色卡片；
+ * - 品牌墨绿仍是唯一主色，容器色降饱和，避免整屏「浅蓝卡片」的廉价感；
+ * - 深色模式同步换成墨绿灰，不再带蓝调。
  */
 
 // ---- seed ----
 private val SeedGreen = Color(0xFF1F6F5C)
 
 // ---- 浅色 ----
-val md_light_primary = Color(0xFF1F6F5C)
+val md_light_primary = SeedGreen
 val md_light_onPrimary = Color(0xFFFFFFFF)
-val md_light_primaryContainer = Color(0xFFA5F2DC)
-val md_light_onPrimaryContainer = Color(0xFF00201A)
-val md_light_secondary = Color(0xFF4A6357)
+val md_light_primaryContainer = Color(0xFFD6EDE3)
+val md_light_onPrimaryContainer = Color(0xFF083328)
+val md_light_secondary = Color(0xFF52655C)
 val md_light_onSecondary = Color(0xFFFFFFFF)
-val md_light_secondaryContainer = Color(0xFFCCE8DA)
-val md_light_onSecondaryContainer = Color(0xFF072019)
+val md_light_secondaryContainer = Color(0xFFE2ECE5)
+val md_light_onSecondaryContainer = Color(0xFF16241E)
 val md_light_tertiary = Color(0xFF7A5900)
 val md_light_onTertiary = Color(0xFFFFFFFF)
-val md_light_tertiaryContainer = Color(0xFFFFDF9E)
+val md_light_tertiaryContainer = Color(0xFFF5E3B8)
 val md_light_onTertiaryContainer = Color(0xFF261A00)
 val md_light_error = Color(0xFFB3261E)
 val md_light_onError = Color(0xFFFFFFFF)
 val md_light_errorContainer = Color(0xFFF9DEDC)
 val md_light_onErrorContainer = Color(0xFF410E0B)
-val md_light_background = Color(0xFFF6FAFE)
-val md_light_onBackground = Color(0xFF161B22)
-val md_light_surface = Color(0xFFFBFDFF)
-val md_light_onSurface = Color(0xFF161B22)
-val md_light_surfaceVariant = Color(0xFFE2EDF8)
-val md_light_onSurfaceVariant = Color(0xFF414B58)
-val md_light_outline = Color(0xFF707B88)
-// M3 1.3 的 Card / NavigationBar 用的是 surfaceContainer* 这组角色，
-// 不显式指定会落到 M3 默认的紫色容器色（实测卡片是 #E6E0E9，就是用户说的「粉色底」）。
+val md_light_background = Color(0xFFF5F6F3)
+val md_light_onBackground = Color(0xFF18201C)
+val md_light_surface = Color(0xFFFFFFFF)
+val md_light_onSurface = Color(0xFF18201C)
+val md_light_surfaceVariant = Color(0xFFE7ECE7)
+val md_light_onSurfaceVariant = Color(0xFF4B5650)
+val md_light_outline = Color(0xFF768079)
 val md_light_surfaceContainerLowest = Color(0xFFFFFFFF)
-val md_light_surfaceContainerLow = Color(0xFFF3F8FE)
-val md_light_surfaceContainer = Color(0xFFEDF3FB)
-val md_light_surfaceContainerHigh = Color(0xFFE7EEF8)
-val md_light_surfaceContainerHighest = Color(0xFFE1E9F4)
-val md_light_inverseSurface = Color(0xFF2E312F)
-val md_light_inverseOnSurface = Color(0xFFF0F1EC)
+val md_light_surfaceContainerLow = Color(0xFFFBFCFA)
+val md_light_surfaceContainer = Color(0xFFF1F4F0)
+val md_light_surfaceContainerHigh = Color(0xFFE9EDE9)
+val md_light_surfaceContainerHighest = Color(0xFFE1E7E1)
+val md_light_inverseSurface = Color(0xFF2C3230)
+val md_light_inverseOnSurface = Color(0xFFF0F2EF)
 val md_light_inversePrimary = Color(0xFF85D6BE)
 
 // ---- 深色 ----
 val md_dark_primary = Color(0xFF85D6BE)
 val md_dark_onPrimary = Color(0xFF00382C)
 val md_dark_primaryContainer = Color(0xFF005141)
-val md_dark_onPrimaryContainer = Color(0xFFA5F2DC)
+val md_dark_onPrimaryContainer = Color(0xFFD6EDE3)
 val md_dark_secondary = Color(0xFFB3CCBE)
 val md_dark_onSecondary = Color(0xFF1F352B)
 val md_dark_secondaryContainer = Color(0xFF354B41)
@@ -69,21 +62,21 @@ val md_dark_error = Color(0xFFF2B8B5)
 val md_dark_onError = Color(0xFF601410)
 val md_dark_errorContainer = Color(0xFF8C1D18)
 val md_dark_onErrorContainer = Color(0xFFF9DEDC)
-val md_dark_background = Color(0xFF111412)
+val md_dark_background = Color(0xFF111512)
 val md_dark_onBackground = Color(0xFFE1E3DF)
-val md_dark_surface = Color(0xFF111412)
+val md_dark_surface = Color(0xFF151A17)
 val md_dark_onSurface = Color(0xFFE1E3DF)
-val md_dark_surfaceVariant = Color(0xFF414942)
+val md_dark_surfaceVariant = Color(0xFF3F4842)
 val md_dark_onSurfaceVariant = Color(0xFFC1C9C0)
 val md_dark_outline = Color(0xFF8B938B)
-val md_dark_surfaceContainerLowest = Color(0xFF0B0F14)
-val md_dark_surfaceContainerLow = Color(0xFF161B22)
-val md_dark_surfaceContainer = Color(0xFF1B2128)
-val md_dark_surfaceContainerHigh = Color(0xFF252B33)
-val md_dark_surfaceContainerHighest = Color(0xFF30363F)
+val md_dark_surfaceContainerLowest = Color(0xFF0B0F0C)
+val md_dark_surfaceContainerLow = Color(0xFF161B18)
+val md_dark_surfaceContainer = Color(0xFF1B211D)
+val md_dark_surfaceContainerHigh = Color(0xFF252B27)
+val md_dark_surfaceContainerHighest = Color(0xFF303630)
 val md_dark_inverseSurface = Color(0xFFE1E3DF)
-val md_dark_inverseOnSurface = Color(0xFF2E312F)
-val md_dark_inversePrimary = Color(0xFF1F6F5C)
+val md_dark_inverseOnSurface = Color(0xFF2C3230)
+val md_dark_inversePrimary = SeedGreen
 
 /** 成功 / 警告两个 M3 之外的语义槽，保留重构前的色相。 */
 data class ExtendedColors(
@@ -100,11 +93,11 @@ data class ExtendedColors(
 val LightExtendedColors = ExtendedColors(
     success = Color(0xFF2E7D32),
     onSuccess = Color(0xFFFFFFFF),
-    successContainer = Color(0xFFA8E6A8),
-    onSuccessContainer = Color(0xFF00210A),
+    successContainer = Color(0xFFD9EFD9),
+    onSuccessContainer = Color(0xFF0A2A0D),
     warning = Color(0xFF9A5B23),
     onWarning = Color(0xFFFFFFFF),
-    warningContainer = Color(0xFFFFD9B0),
+    warningContainer = Color(0xFFF5DFC9),
     onWarningContainer = Color(0xFF331B00),
 )
 
