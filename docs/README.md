@@ -5,8 +5,12 @@
 
 ## 版本与协议
 
-- 版本号唯一来源：根 `Cargo.toml` 的 `workspace.package.version`（当前 `1.5.0`；三端同号发，Windows / Android / fpk 都按这个唯一来源出 1.5.0 包；协议仍 `0.20`）。
+- 版本号唯一来源：根 `Cargo.toml` 的 `workspace.package.version`（当前 `1.5.1`；三端同号发，Windows / Android / fpk 都按这个唯一来源出 1.5.1 包；协议仍 `0.20`）。
 - 传输协议固定在 `crates/tc-core/src/session.rs` 的 `0.20`，与包版本解耦；门禁只比主次版本，`0.20.x` 各端互通。
+
+## 运维记录
+
+- [飞牛 CLI 安装未签名 FPK 实测（1.5.1）](2026-11-30_飞牛CLI安装未签名FPK实测.md)
 
 ## 目录
 

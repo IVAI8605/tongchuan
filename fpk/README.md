@@ -4,7 +4,7 @@
 
 ## 版本
 
-- fpk 版本取自根 `Cargo.toml` 的 `workspace.package.version`（与三端统一；当前 `1.5.0`），可用环境变量 `TC_FPK_VERSION` 覆盖。
+- fpk 版本取自根 `Cargo.toml` 的 `workspace.package.version`（与三端统一；当前 `1.5.1`），可用环境变量 `TC_FPK_VERSION` 覆盖。
 - 内含的 `tc` 二进制取自当前源码的 release 构建。
 
 ## 构建
@@ -28,7 +28,7 @@ python3 fpk/build-fpk.py
 - 首次 `start` 在应用数据目录生成可编辑的 `config.toml`（端口、接收落点都在里面）。
 - **接收落点**：落在应用的**共享文件夹「tongchuan」**下（系统创建、文件管理器可见、并 ACL 授权给应用用户）。**首次安装可命名子目录**（默认「通传接收」）。之后也能改 `config.toml` 的 `destination` 并同步 `allow`，再 `cmd/main restart`。
 - **运行身份**：以专用包用户运行（`run-as: package`），不申请 root、不使用 Docker。
-- **权限最小化**：`config/resource` 只声明共享文件夹 `tongchuan`；只监听传输 `28718` 与管理页 `28719`；只写共享文件夹下的接收落点，不读其他应用数据、不扫描 NAS 其他目录、文件不经过云端。manifest 描述与安装向导第一步都有同一份权限说明。
+- **权限最小化**：`config/resource` 只声明共享文件夹 `tongchuan`；只监听传输 `28718` 与管理页 `28719` 两个主端口，另监听旧版发现端口 `53318` 仅用于兼容未升级设备；接收文件只写共享文件夹下的落点，配置/日志/身份只写应用数据目录；不读其他应用数据、不扫描 NAS 其他目录、文件不经过云端。manifest 描述与安装向导第一步都有同一份权限说明。
 - **管理页**：`http://<NAS>:28719/`，**首次打开设置管理密码，之后密码登录**（`/api/health` 匿名）。
 - **安全默认开启**（`trust_mode=closed`）：陌生设备首次发送需在管理页生成二维码配对或手动批准，**不免鉴权**（上架要求）。安装向导可选「宽松模式」（`open`，同网段发现即传，仅自用）。
 - **卸载不删数据**：`uninstall_callback` 只提示数据位置，身份 / 信任 / 已收文件都保留，重装可继续用。

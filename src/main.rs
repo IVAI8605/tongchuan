@@ -418,7 +418,7 @@ struct PeerProbe {
 fn probe_peer_for(to: &str) -> PeerProbe {
     let peers = discover::listen(PROBE_TIMEOUT, "").unwrap_or_default();
     let heard = peers.len();
-    // 先按完整地址匹配；只有用户没写端口（按默认 53318 处理）时才放宽到主机名，
+    // 先按完整地址匹配；只有用户没写端口（按默认 28718 处理）时才放宽到主机名，
     // 否则「127.0.0.1:59999」会被 127.0.0.1:54418 的公告冒名顶替，连接必然失败还看不出原因。
     let exact = peers.iter().find(|p| p.addr == to);
     let matched = exact

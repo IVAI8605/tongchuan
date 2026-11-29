@@ -354,7 +354,7 @@ fn pair_tokens_for(dir: &str) -> Arc<PairTokens> {
         .clone()
 }
 
-/// 生成配对二维码的内容。`addr` 为空时自动探测本机局域网地址（端口沿用 53318）。
+/// 生成配对二维码的内容。`addr` 为空时自动探测本机局域网地址（端口沿用当前默认 28718）。
 /// 返回 {"ok":true,"active":true,"addr","payload","expires","ttl","remaining"}；
 /// 探测不到地址时 ok=false，界面提示手填而不是拿回环地址凑数。
 pub fn pair_issue_json(dir: &str, addr: &str, name: &str) -> String {

@@ -133,12 +133,22 @@ cur_dest() {
     echo "${d:-${RECV_DEFAULT}}"
 }
 
+# 配置里的实际端口（listen/manage 都可改），读不到再回落到本次安装的默认值。
+cfg_port() {
+    local p
+    p="$(sed -n "s/^${1}[[:space:]]*=[[:space:]]*\"[^\"]*:\([0-9][0-9]*\)\"/\1/p" "${CFG}" 2>/dev/null | head -n1)"
+    echo "${p:-${2}}"
+}
+
 report() {
-    local ip
+    local ip xp wp
     ip="$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -n1)"
     [ -n "${ip}" ] || ip="NAS的地址"
-    echo "  传输端口:   ${ip}:${XFER_PORT}（TCP+UDP）"
-    echo "  管理页:     http://${ip}:${WEB_PORT}/（首次打开设置管理密码，之后密码登录）"
+    xp="$(cfg_port listen "${XFER_PORT}")"
+    wp="$(cfg_port manage "${WEB_PORT}")"
+    echo "  传输端口:   ${ip}:${xp}（TCP+UDP）"
+    echo "  发现兼容:   UDP 53318（仅用于发现未升级的 0.20.x 旧客户端）"
+    echo "  管理页:     http://${ip}:${wp}/（首次打开设置管理密码，之后密码登录）"
     echo "  接收落点:   $(cur_dest)（可在 ${CFG} 或管理页改）"
     echo "  数据目录:   ${DATA_DIR}"
 }
@@ -155,7 +165,7 @@ start() {
         running || { sleep 1; continue; }
         # 进程在且端口就绪即算起来（有 curl 就探一下 /api/health，没有就直接放过）
         if command -v curl >/dev/null 2>&1; then
-            curl -fsS -o /dev/null "http://127.0.0.1:${WEB_PORT}/api/health" 2>/dev/null && break
+            curl -fsS -o /dev/null "http://127.0.0.1:$(cfg_port manage "${WEB_PORT}")/api/health" 2>/dev/null && break
         else
             break
         fi

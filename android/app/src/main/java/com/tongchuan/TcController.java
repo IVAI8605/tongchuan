@@ -72,6 +72,8 @@ public class TcController {
 
     /** 启停是异步的：这段时间内不要用真实状态覆盖「正在启动/停止…」 */
     private volatile boolean recvPending;
+    /** 首次安装的引导是否还没结束；只有这一次结束时才自动拉起常驻。 */
+    private boolean guideGatePending;
     /** v1.4.1：上一轮是否正在接收；用于在「接收结束」这一拍刷新「最近接收」列表 */
     private volatile boolean wasReceiving;
     /**
@@ -119,8 +121,15 @@ public class TcController {
         boolean guideSeen = activity
                 .getSharedPreferences("tongchuan_ui", Activity.MODE_PRIVATE)
                 .getBoolean("guide_seen_v150", false);
+        guideGatePending = !guideSeen;
         if (guideSeen) {
-            autoKeepAlive();
+            // 用户点过「停止常驻接收」就把 want_running 记成 false；
+            // 再次打开应用、旋屏重建都不能无视这个选择，否则停用按钮等于没用。
+            if (wantRunning()) {
+                autoKeepAlive();
+            } else if (!ReceiverService.isRunning()) {
+                ui.setStatusText("常驻接收：已停止");
+            }
         } else {
             ui.setStatusText("常驻接收：引导结束后自动启动");
         }
@@ -135,8 +144,13 @@ public class TcController {
         maybeRunProbe(intent);
     }
 
-    /** v1.5.0：首次引导结束后再启动常驻，避免系统权限页盖住引导。 */
+    /**
+     * v1.5.0：首次引导结束后再启动常驻，避免系统权限页盖住引导。
+     * 从设置里「再看一次」关闭时不再自动拉起常驻，避免覆盖用户手动停用的选择。
+     */
     public void onGuideFinished() {
+        if (!guideGatePending) return;
+        guideGatePending = false;
         autoKeepAlive();
     }
 
@@ -171,7 +185,8 @@ public class TcController {
     }
 
     public void onPause() {
-        // 界面不在前台就别再刷了，省电也避免持有 Activity 引用        uiTick.removeCallbacks(recvTick);
+        // 界面不在前台就别再刷了，省电也避免持有 Activity 引用
+        uiTick.removeCallbacks(recvTick);
     }
 
     /**
@@ -477,7 +492,8 @@ public class TcController {
 
     public void requestAllFiles() {
         if (Dest.hasAllFilesAccess()) {
-            return;
+            // 已经授权时也进系统页：用户可能是来关掉它的，不能把入口吞掉。
+            toast("已拥有所有文件访问权限，可在系统页关闭");
         }
         try {
             Intent i = new Intent(
@@ -500,6 +516,16 @@ public class TcController {
 
     public void openBatteryWhiteList() {
         try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                android.os.PowerManager pm = (android.os.PowerManager)
+                        activity.getSystemService(Context.POWER_SERVICE);
+                if (pm != null && pm.isIgnoringBatteryOptimizations(activity.getPackageName())) {
+                    toast("已在电池白名单里，可在系统页关闭");
+                    activity.startActivity(new Intent(
+                            android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+                    return;
+                }
+            }
             Intent i = new Intent(
                     android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
             i.setData(Uri.parse("package:" + activity.getPackageName()));
@@ -1804,13 +1830,19 @@ public class TcController {
         }
         // v1.5.0：不再在首次启动时自动跳到「无障碍 / 电池优化」系统页。
         // 那会把首次引导直接盖掉，也容易让用户以为应用在乱跳设置。
-        // 后台保活的入口保留在「设置 → 权限与保活」，需要时由用户自己点。
+        // 后台保活的入口保留在「设置 → 高级设置」，需要时由用户自己点。
     }
 
-    /** 记「用户希望常驻」这个意图，开机自启只认这个开关，不认服务当前是否活着。 */
+    /** 记「用户希望常驻」这个意图：开机自启、重开应用都只认这个开关，不认服务当前是否活着。 */
     private void setWantRunning(boolean want) {
         activity.getSharedPreferences(BootReceiver.PREFS, Activity.MODE_PRIVATE)
                 .edit().putBoolean(BootReceiver.KEY_WANT, want).apply();
+    }
+
+    /** 用户是否希望常驻接收；与「服务此刻是否活着」分开，避免把临时状态当成用户意图。 */
+    private boolean wantRunning() {
+        return activity.getSharedPreferences(BootReceiver.PREFS, Activity.MODE_PRIVATE)
+                .getBoolean(BootReceiver.KEY_WANT, false);
     }
 
     /**

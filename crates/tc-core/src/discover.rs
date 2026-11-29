@@ -13,8 +13,12 @@ pub const DISCOVERY_GROUP: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 167);
 /// 默认传输/发现端口。v1.4.5 从 53318 换成 28718：避开 NAS 上老版本常驻进程与常见服务占用的
 /// 热门端口段；桌面、手机、NAS 三端默认值保持一致，发现报文里带实际端口，历史配置不受影响。
 pub const DISCOVERY_PORT: u16 = 28718;
+/// v1.4.4 及更早版本的默认发现/传输端口。0.20 协议要与旧客户端互通，
+/// 新版本必须同时听、同时发这个端口，否则同网段新旧版本互相发现不了。
+pub const LEGACY_DISCOVERY_PORT: u16 = 53318;
 /// 默认管理页端口（传输端口 +1），只在本机/局域网访问。
 pub const DEFAULT_MANAGE_PORT: u16 = 28719;
+const DISCOVERY_PORTS: [u16; 2] = [DISCOVERY_PORT, LEGACY_DISCOVERY_PORT];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Announcement {
@@ -51,11 +55,25 @@ pub fn decode(bytes: &[u8]) -> io::Result<Announcement> {
 
 /// 发 3 个包：组播、广播、本机回环。
 /// 回环那条专门给「同一台机器跑两个进程」的验证场景用，正式部署时它只是多一个无害副本。
+/// 新端口之外再向 53318 发一份，让还没升级的 0.20.x 旧客户端也能发现本机。
 pub fn announce(a: &Announcement) -> io::Result<()> {
-    announce_to(a, DISCOVERY_PORT)
+    announce_ports(a, &DISCOVERY_PORTS)
 }
 
-/// 指定端口发送公告：正式路径固定 53318，测试用独立端口验证「两个监听共存」，
+/// 向多个端口各发一份；第一个端口是主端口，它的错误作为整体结果返回，
+/// 后续兼容端口失败不拖累主端口（例如旧端口被别的程序占着）。
+fn announce_ports(a: &Announcement, ports: &[u16]) -> io::Result<()> {
+    let mut primary = Ok(());
+    for (index, port) in ports.iter().copied().enumerate() {
+        let result = announce_to(a, port);
+        if index == 0 {
+            primary = result;
+        }
+    }
+    primary
+}
+
+/// 指定端口发送公告：正式路径会发新端口和旧端口各一份，测试用独立端口验证「两个监听共存」，
 /// 免得受本机正在跑的旧版守护进程影响。
 fn announce_to(a: &Announcement, port: u16) -> io::Result<()> {
     let payload = encode(a)?;
@@ -271,7 +289,8 @@ pub fn listen_each(
     self_fingerprint: &str,
     mut on_peer: impl FnMut(&Peer, SocketAddr),
 ) -> io::Result<()> {
-    listen_on_each(DISCOVERY_PORT, timeout, self_fingerprint, &mut on_peer)
+    // 同时听 28718 与旧的 53318：本机升级后，同网段未升级的 0.20.x 设备仍能被发现。
+    listen_ports_each(&DISCOVERY_PORTS, timeout, self_fingerprint, &mut on_peer)
 }
 
 /// 收到公告后单播回执一份自己的公告。
@@ -279,81 +298,107 @@ pub fn listen_each(
 /// 另一块网卡上的设备就永远收不到；反过来单播是走对方 IP 的直连路由，能绕开这个限制。
 /// 只给「已经证明能到我这」的来源回执，不会额外制造广播风暴。
 pub fn reply_to(from: SocketAddr, a: &Announcement) {
+    reply_to_ports(from, a, &DISCOVERY_PORTS);
+}
+
+fn reply_to_ports(from: SocketAddr, a: &Announcement, ports: &[u16]) {
     // 标记成「回执」：对端收到后不会再回，避免两台设备每几秒对轰一轮
     let mut r = a.clone();
     r.reply = true;
     if let Ok(payload) = encode(&r) {
         if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
-            let _ = sock.send_to(&payload, SocketAddr::new(from.ip(), DISCOVERY_PORT));
+            // 不知道对端是旧端口还是新端口：两份都发，重复包会被对端按地址去重。
+            for port in ports.iter().copied() {
+                let _ = sock.send_to(&payload, SocketAddr::new(from.ip(), port));
+            }
         }
     }
 }
 
-/// 指定端口监听，仅供测试：正式路径固定 53318，测试用独立端口避免受本机旧版守护进程影响
+/// 指定端口监听，仅供测试：正式路径同时听新端口和旧端口，测试用独立端口避免受本机旧版守护进程影响
 /// （Windows 上旧监听没设 SO_REUSEADDR 时，后来者连「共享绑定」都会被拒）。
 #[cfg(test)]
 fn listen_on(port: u16, timeout: Duration, self_fingerprint: &str) -> io::Result<Vec<Peer>> {
     let mut seen: HashMap<String, Peer> = HashMap::new();
-    listen_on_each(port, timeout, self_fingerprint, &mut |p: &Peer, _from| {
+    listen_ports_each(&[port], timeout, self_fingerprint, &mut |p: &Peer, _from| {
         seen.insert(p.addr.clone(), p.clone());
     })?;
     Ok(seen.into_values().collect())
 }
 
-fn listen_on_each(
-    port: u16,
+/// 一次监听多个发现端口。第一个端口是主端口，绑不上直接报错；
+/// 后续端口（旧版兼容端口）绑不上就跳过，不能因为兼容失败把新端口也拖死。
+fn listen_ports_each(
+    ports: &[u16],
     timeout: Duration,
     self_fingerprint: &str,
     on_peer: &mut dyn FnMut(&Peer, SocketAddr),
 ) -> io::Result<()> {
-    // v0.12：发现监听必须能和常驻进程共用一个端口。桌面守护进程一直在听 53318，
+    // v0.12：发现监听必须能和常驻进程共用一个端口。桌面守护进程常驻时，
     // 命令行 `tc discover`、e2e 用例再听一次就会 AddrInUse（v0.11 之前跑门禁得先退托盘）。
     // 先按「端口可复用」绑，失败再退回普通绑定，行为至少不比旧版更差。
-    let sock = bind_shared(port).or_else(|first| {
-        UdpSocket::bind(("0.0.0.0", port)).map_err(|second| {
-            io::Error::new(
-                second.kind(),
-                format!("发现端口 UDP {port} 无法监听：{first}；普通绑定也失败：{second}"),
-            )
-        })
-    })?;
-    sock.set_read_timeout(Some(Duration::from_millis(200)))?;
-    // 组播加入失败不致命：广播和回环两条腿仍然可用
-    let _ = sock.join_multicast_v4(&DISCOVERY_GROUP, &Ipv4Addr::UNSPECIFIED);
+    let mut socks = Vec::new();
+    for (index, port) in ports.iter().copied().enumerate() {
+        let sock = match bind_shared(port).or_else(|first| {
+            UdpSocket::bind(("0.0.0.0", port)).map_err(|second| {
+                io::Error::new(
+                    second.kind(),
+                    format!("发现端口 UDP {port} 无法监听：{first}；普通绑定也失败：{second}"),
+                )
+            })
+        }) {
+            Ok(sock) => sock,
+            Err(e) if index == 0 => return Err(e),
+            // 兼容端口被别人占用（例如本机还跑着旧版）时只跳过这一路
+            Err(_) => continue,
+        };
+        // 多端口轮流读，单次等待缩短到 100ms，两个端口一轮仍是 200ms 左右。
+        if sock.set_read_timeout(Some(Duration::from_millis(100))).is_err() {
+            if index == 0 {
+                return Err(io::Error::other("发现端口设置读超时失败"));
+            }
+            continue;
+        }
+        // 组播加入失败不致命：广播和回环两条腿仍然可用
+        let _ = sock.join_multicast_v4(&DISCOVERY_GROUP, &Ipv4Addr::UNSPECIFIED);
+        socks.push(sock);
+    }
 
     let deadline = std::time::Instant::now() + timeout;
     let mut buf = [0u8; 2048];
     while std::time::Instant::now() < deadline {
-        match sock.recv_from(&mut buf) {
-            Ok((n, from)) => {
-                if let Ok(a) = decode(&buf[..n]) {
-                    if a.fingerprint == self_fingerprint {
-                        continue; // 不把自己列进设备列表
+        for sock in &socks {
+            match sock.recv_from(&mut buf) {
+                Ok((n, from)) => {
+                    if let Ok(a) = decode(&buf[..n]) {
+                        if a.fingerprint == self_fingerprint {
+                            continue; // 不把自己列进设备列表
+                        }
+                        let ip = match from {
+                            SocketAddr::V4(v4) => *v4.ip(),
+                            SocketAddr::V6(_) => continue,
+                        };
+                        let addr = format!("{ip}:{}", a.port);
+                        on_peer(
+                            &Peer {
+                                addr,
+                                fingerprint: a.fingerprint.clone(),
+                                name: a.device.name.clone(),
+                                platform: a.device.platform.clone(),
+                                reply: a.reply,
+                            },
+                            from,
+                        );
                     }
-                    let ip = match from {
-                        SocketAddr::V4(v4) => *v4.ip(),
-                        SocketAddr::V6(_) => continue,
-                    };
-                    let addr = format!("{ip}:{}", a.port);
-                    on_peer(
-                        &Peer {
-                            addr,
-                            fingerprint: a.fingerprint.clone(),
-                            name: a.device.name.clone(),
-                            platform: a.device.platform.clone(),
-                            reply: a.reply,
-                        },
-                        from,
-                    );
                 }
+                Err(e)
+                    if e.kind() == io::ErrorKind::WouldBlock
+                        || e.kind() == io::ErrorKind::TimedOut =>
+                {
+                    continue;
+                }
+                Err(e) => return Err(e),
             }
-            Err(e)
-                if e.kind() == io::ErrorKind::WouldBlock
-                    || e.kind() == io::ErrorKind::TimedOut =>
-            {
-                continue;
-            }
-            Err(e) => return Err(e),
         }
     }
     Ok(())
@@ -471,6 +516,68 @@ mod tests {
             !p1.is_empty() || !p2.is_empty(),
             "两个监听都成功绑定后，至少应有一边收到公告"
         );
+    }
+
+    fn sample_announcement(name: &str, fingerprint: String) -> Announcement {
+        Announcement {
+            device: DeviceInfo {
+                id: "x".into(),
+                name: name.into(),
+                platform: "linux".into(),
+            },
+            fingerprint,
+            port: 28718,
+            version: "1.4.4".into(),
+            ts: 1,
+            reply: false,
+        }
+    }
+
+    /// 兼容端口不能从列表里悄悄掉出去：0.20 旧客户端只认 53318。
+    #[test]
+    fn discovery_ports_keep_legacy_020_port() {
+        assert_eq!(DISCOVERY_PORTS, [DISCOVERY_PORT, LEGACY_DISCOVERY_PORT]);
+        assert_eq!(DISCOVERY_PORTS[1], 53318);
+    }
+
+    /// 公告必须同时投到两个端口，而不是只发主端口。
+    #[test]
+    fn announce_hits_every_discovery_port() {
+        let s1 = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+        let s2 = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+        let p1 = s1.local_addr().unwrap().port();
+        let p2 = s2.local_addr().unwrap().port();
+        s1.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        s2.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let a = sample_announcement("announce", "ab".repeat(32));
+        announce_ports(&a, &[p1, p2]).unwrap();
+        for s in [&s1, &s2] {
+            let mut buf = [0u8; 2048];
+            let (n, _) = s.recv_from(&mut buf).expect("该端口应收到公告");
+            assert_eq!(decode(&buf[..n]).unwrap().device.name, "announce");
+        }
+    }
+
+    /// 回执也要同时回两个端口；只回旧端口或只回新端口都会让一方看不见。
+    #[test]
+    fn reply_hits_every_discovery_port() {
+        let s1 = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+        let s2 = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+        let p1 = s1.local_addr().unwrap().port();
+        let p2 = s2.local_addr().unwrap().port();
+        s1.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        s2.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let a = sample_announcement("reply", "cd".repeat(32));
+        reply_to_ports(
+            SocketAddr::from((Ipv4Addr::LOCALHOST, 9)),
+            &a,
+            &[p1, p2],
+        );
+        for s in [&s1, &s2] {
+            let mut buf = [0u8; 2048];
+            let (n, _) = s.recv_from(&mut buf).expect("该端口应收到回执");
+            assert!(decode(&buf[..n]).unwrap().reply);
+        }
     }
 }
 

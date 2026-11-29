@@ -28,6 +28,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,16 +50,17 @@ import kotlinx.coroutines.delay
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MainScreen(controller: TcController) {
-    var tab by remember { mutableStateOf(0) }
+    var tab by rememberSaveable { mutableStateOf(0) }
     var qrMenu by remember { mutableStateOf(false) }
     val ui = controller.getUi()
 
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("tongchuan_ui", Context.MODE_PRIVATE) }
-    var guideVisible by remember {
+    // 旋转屏幕会重建 Activity：引导开关和步骤要用可保存状态，不能一转屏就消失。
+    var guideVisible by rememberSaveable {
         mutableStateOf(!prefs.getBoolean("guide_seen_v150", false))
     }
-    var guideStep by remember { mutableStateOf(0) }
+    var guideStep by rememberSaveable { mutableStateOf(0) }
 
     fun closeGuide() {
         prefs.edit().putBoolean("guide_seen_v150", true).apply()

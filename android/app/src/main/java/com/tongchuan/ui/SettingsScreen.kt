@@ -20,6 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,7 +38,7 @@ import com.tongchuan.TrustItem
 @Composable
 fun SettingsScreen(controller: TcController, onShowGuide: () -> Unit) {
     val ui = controller.getUi()
-    var advancedOpen by remember { mutableStateOf(false) }
+    var advancedOpen by rememberSaveable { mutableStateOf(false) }
     // 空串=不弹；files/a11y/battery 对应三项敏感权限的用途声明
     var notice by remember { mutableStateOf("") }
 
