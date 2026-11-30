@@ -59,10 +59,12 @@ if ($LASTEXITCODE -ne 0) {
 
 # 第二步：找 Gradle 发行版
 $gradle = Join-Path $env:USERPROFILE ".gradle\wrapper\dists"
+# 固定 Gradle 版本：不锁的话「取 dists 里第一个 gradle.bat」在同机多版本时产出不可复现。
 $gradleBat = Get-ChildItem $gradle -Recurse -Filter "gradle.bat" -ErrorAction SilentlyContinue |
+    Where-Object { $_.FullName -match 'gradle-8\.11\.1' } |
     Select-Object -First 1 -ExpandProperty FullName
 if (-not $gradleBat) {
-    Write-Host "FAIL: 本机没有可用的 Gradle 发行版（$gradle 下没有 gradle.bat）" -ForegroundColor Red
+    Write-Host "FAIL: 未找到 Gradle 8.11.1（$gradle 下）。请安装 8.11.1 再构建，避免用其它版本产出不可复现的包" -ForegroundColor Red
     exit 1
 }
 

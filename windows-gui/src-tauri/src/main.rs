@@ -454,6 +454,15 @@ fn report_start_error(app: &tauri::AppHandle, err: &str) {
 
 fn stop_daemon(d: &Daemon) {
     if let Some(mut c) = d.child.lock().unwrap().take() {
+        // 先尝试优雅关闭（taskkill 不带 /F 发关闭请求，daemon 有机会 flush 历史/队列），
+        // 给 0.5s 收尾，再强杀。原先直接 kill 可能在写 JSONL 中途切断，留下半截记录。
+        let pid = c.id().to_string();
+        let _ = Command::new("taskkill")
+            .args(["/PID", &pid])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let _ = c.try_wait();
         let _ = c.kill();
         let _ = c.wait();
     }
@@ -467,7 +476,14 @@ fn open_ui(app: &tauri::AppHandle) {
         let _ = w.set_focus();
         return;
     }
-    if let Ok(url) = "http://127.0.0.1:28719/".parse() {
+    // 管理页端口从 config.toml 读（用户可能改过），不再写死 28719；读不到才回退默认。
+    let port = app
+        .path()
+        .app_data_dir()
+        .ok()
+        .map(|d| config_manage_port(&d.join("config.toml"), 28719))
+        .unwrap_or(28719);
+    if let Ok(url) = format!("http://127.0.0.1:{port}/").parse() {
         let _ = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
             .title("通传 · 管理")
             .inner_size(920.0, 780.0)
@@ -490,6 +506,27 @@ fn acquire_single_instance(data: &Path) -> Option<File> {
         Ok(()) => Some(f),
         Err(_) => None,
     }
+}
+
+/// 从 config.toml 读管理页端口（manage = "host:port"），读不到用 fallback。用户改过端口时窗口别指错地方。
+fn config_manage_port(cfg: &Path, fallback: u16) -> u16 {
+    if let Ok(text) = std::fs::read_to_string(cfg) {
+        for line in text.lines() {
+            let line = line.trim();
+            if !line.starts_with("manage") {
+                continue;
+            }
+            if let Some((_, v)) = line.split_once('=') {
+                let v = v.trim().trim_matches(|c| c == '"' || c == '\'');
+                if let Some((_, p)) = v.rsplit_once(':') {
+                    if let Ok(n) = p.trim().parse::<u16>() {
+                        return n;
+                    }
+                }
+            }
+        }
+    }
+    fallback
 }
 
 /// 从 config.toml 里取接收根目录；解析不出来就退回应用数据目录下的 received。

@@ -13,7 +13,8 @@
 - 修复（核心 · 健壮性）：ACK 后落盘失败改在 ACK 前以 Busy 表明；单会话等数据连接加超时；哈希线程/发送线程异常退出不再永久挂死；trust.jsonl 拒绝记录按指纹节流；IPv6 地址匹配修正；配对 `url_decode` 不再 panic（补回归用例）。
 - 修复（Android · 真机验证）：**修正 Android 8.1 上 `Environment.isExternalStorageManager()` 的 NoSuchMethodError 启动崩溃**；`SendService` 并发启动补 startForeground、onDestroy 复位；截图发送先判运行中；FileServeProvider 前缀越界；copyToCache 残留 .partial；主线程 IO 移后台、生命周期回调清理；引导不再覆盖用户停止常驻。
 - 修复（fpk · 脚本）：卸载前把 identity/config/queue 备份到 `@appshare`（平台会删 @appdata）；`main.sh` 改用户配置前先留 `.bak`。
-- 修复（Windows · 源码，待 Windows 构建验证）：`config_destination` 同时剥单引号；右键菜单校验并清洗局域网公告内容。
+- 修复（Windows · 已在 PC 构建机 `cargo check` 通过）：`config_destination` 同时剥单引号；右键菜单校验并清洗局域网公告内容；管理页窗口端口改为读 `config.toml`（不再写死 28719）；停 daemon 先 `taskkill` 优雅关闭再强杀（减少 JSONL 半截写入）。
+- 修复（构建脚本）：`build-desktop.ps1` 固定 `@tauri-apps/cli@2.13.0`、`build-apk.ps1` 固定 Gradle 8.11.1，避免拉到其它版本产出不可复现。
 - 修复（JNI/生命周期）：`stop_receiver` 改为后台 join 接收线程并移除句柄/释放 JNI 全局引用（反复启停不再泄漏、端口能立刻重绑）；接收线程只在成功会话后清旧错误、错误分支加退避；FFI 边界不再对中毒锁 `expect` 崩溃。
 - 修复（CLI）：`--to` 端口写了非数字直接报错（不再拼出 `host:abc:28718` 的误导地址）；`trust list --json` 明细行改用独立 `TRUST_PEER` kind。
 - 修复（fpk 构建）：同版本 `.fpk` 不再静默覆盖，已存在需显式 `--force`。

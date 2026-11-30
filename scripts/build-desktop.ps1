@@ -40,7 +40,7 @@ foreach ($p in @((Join-Path $tauriDir 'Cargo.toml'), (Join-Path $tauriDir 'tauri
 # 4) 出 NSIS 安装包
 Push-Location $tauriDir
 try {
-    & npx '@tauri-apps/cli@2' build
+    & npx '@tauri-apps/cli@2.13.0' build
     if ($LASTEXITCODE -ne 0) { throw "tauri build 失败（exit=$LASTEXITCODE）" }
 } finally { Pop-Location }
 Write-Output "DESKTOP PASS"
