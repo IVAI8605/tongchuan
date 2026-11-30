@@ -493,11 +493,36 @@ impl PartFile {
     }
 
     /// 校验通过后才改成正式文件名；同名时加 (n)，默认永不覆盖。
+    ///
+    /// 不覆盖必须由「落盘」本身保证，不能只靠先 `exists()` 再 `rename`：两个会话可能同时
+    /// 选中同一个 `xxx (n)` 名字，POSIX `rename` 遇已存在目标会原子替换 → 静默覆盖别人的文件。
+    /// 这里先用 `hard_link`（目标已存在则失败，同一文件系统上原子）占住名字再删源；
+    /// 文件系统不支持硬链接时退回 rename（极少数，且此时仍在会话级 PathClaims 保护下）。
     pub fn finalize(&mut self, final_path: &Path) -> io::Result<PathBuf> {
-        let target = unique_path(final_path);
-        fs::rename(&self.path, &target)?;
-        self.drop_map()?;
-        Ok(target)
+        let mut target = unique_path(final_path);
+        for _ in 0..1000 {
+            match std::fs::hard_link(&self.path, &target) {
+                Ok(()) => {
+                    let _ = std::fs::remove_file(&self.path);
+                    self.drop_map()?;
+                    return Ok(target);
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                    // 别人抢先占了这个名字，换下一个 (n) 重试
+                    target = unique_path(&target);
+                }
+                Err(_) => {
+                    // 跨设备/不支持硬链接：退回 rename。此路径有会话级声明兜底，且是少数情况。
+                    fs::rename(&self.path, &target)?;
+                    self.drop_map()?;
+                    return Ok(target);
+                }
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "无法为文件找到不冲突的落盘名（1000 次重试仍被占用）",
+        ))
     }
 
     /// 强制重传（v0.12）：本次文件保留源文件名，目标位置的同名旧文件按 `(n)` 改名让位。
