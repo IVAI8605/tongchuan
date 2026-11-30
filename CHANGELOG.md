@@ -29,7 +29,12 @@
 - 修复（Windows · 隐私）：右键菜单日志 `menu.log` 指纹只记前 8 位、超过 1MB 截断，不再把完整 64 位指纹无限写盘。
 - 修复（fpk · 健壮性）：卸载备份改为 `set -euo pipefail` + 逐项校验，备份失败即 `exit 1` 阻断卸载（不再吞错导致身份/信任随 @appdata 被删）；`main.sh` 子目录名白名单过滤（防 `$`/反引号/引号注入 TOML 或命令）、PID 文件按 `/proc/<pid>/cmdline` 校验防复用误杀、落点不可写只做一次性迁移（不再每次启动改写用户落点）。
 - 新增文档 [质量评估：为何反复出 bug](docs/2026-11-30_质量评估-为何反复出bug.md)。
-- 验证：NAS `cargo test --workspace` 全绿（176 项）；Android release 出包并装真机华为 DUB-AL00（Android 8.1）通过启动/引导/常驻监听 28718/NAS→手机端到端发送 `verdict=OK` 落盘。
+- 修复（JNI · panic 兜底）：19 个 `extern "system"` 导出函数统一 `jni_guard` 包 `catch_unwind`。此前任何一处 panic 会直接 abort 整个 App（不是 unwind 到 Java），手机端不可信输入（路径/JSON/对端数据）都可能触发闪退；现在转成安全默认值（字符串→null、布尔→false、数值→0）。
+- 修复（核心 · 配置落盘不持锁）：新增 `DaemonState.config_save` 串行化落盘，`/api/settings` 改为「持锁改内存并克隆 → 释放锁 → 落盘」。此前在 config 锁内做同步磁盘 IO，会把状态页/发送/信任这些只读配置的请求一起堵住。
+- 修复（核心 · 进度串台）：`RECV_ACTIVE/BYTES/TOTAL` 加归属 id，换会话即让旧数据流线程的写入失效。此前上一场会话的残留线程会把字节数算进下一场，界面进度数字串台。
+- 修复（Windows · 落点越界）：新增 `safe_rel_under()`，拒绝绝对路径/盘符/UNC/`..` 段。此前发送方给的 `roots[0]` 直接 `dest.join()`，而 `join` 遇绝对路径会整个替换掉 dest，「打开落点」可能被引导去开任意目录。
+- 质量门禁（新增）：`scripts/gate.sh` 一条命令跑 6 类必过闸（fmt / clippy `-D warnings` / test / 禁锁中毒 expect 与 `todo!` / 禁明文私钥 / fpk 语法）；`.github/workflows/ci.yml` 在 push/PR 自动跑；`docs/2026-11-30_质量门禁与PR自查.md` 给按类别的自查清单。清理 31 处锁中毒 `expect` 改为 `unwrap_or_else(into_inner)`，`cargo fmt --all` 全仓归一。
+- 验证：NAS `cargo test --workspace` 全绿（176 项）、`bash scripts/gate.sh` → GATE PASS；三端 1.6.0 全部出包并校验——Linux fpk（`verify-fpk.py` PASS）、Android APK 装真机华为 DUB-AL00（Android 8.1，监听 28718、无 FATAL、`REQUEST_INSTALL_PACKAGES` 已声明）、Windows NSIS 安装包（PC 构建机 makensis 产出 4.75 MB PE32）；NAS→手机端到端发送 `verdict=OK` 且 sha256 与源文件一致。
 
 ## v1.5.1 — 2026-11-30 00:40
 
