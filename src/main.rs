@@ -169,7 +169,7 @@ fn trust_cmd(args: &[String]) -> io::Result<()> {
                 let alias = if p.alias.is_empty() { "-" } else { p.alias.as_str() };
                 if json_mode(args) {
                     emit_json(
-                        Event::new("TRUST")
+                        Event::new("TRUST_PEER")
                             .field("fp", FieldValue::Text(p.fp.clone()))
                             .field("alias", FieldValue::Text(alias.to_string()))
                             .field(
@@ -356,12 +356,37 @@ fn port_of(addr: &str) -> u16 {
 
 /// `tc send --to 192.168.95.100` 也要能用：用户从 `tc discover` 复制主机名、或手打 NAS 地址时
 /// 常常不带端口，旧实现会直接抛 `invalid socket address`。这里补默认端口。
-fn normalize_to(to: &str) -> String {
+fn normalize_to(to: &str) -> Result<String, cli::error::CliError> {
     let t = to.trim();
-    if t.rsplit_once(':').and_then(|(_, p)| p.parse::<u16>().ok()).is_some() {
-        t.to_string()
-    } else {
-        format!("{}:{}", t.trim_end_matches(':'), discover::DISCOVERY_PORT)
+    if t.is_empty() {
+        return Err(usage_err("--to 为空"));
+    }
+    // IPv6 字面量：[::1]:53318 或 [::1]
+    if t.starts_with('[') {
+        if let Some((_, p)) = t.rsplit_once("]:") {
+            if !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) {
+                return Ok(t.to_string());
+            }
+            return Err(cli::error::CliError::Usage(format!("端口不是数字: {t}")));
+        }
+        if t.ends_with(']') {
+            return Ok(format!("{t}:{}", discover::DISCOVERY_PORT));
+        }
+        return Err(cli::error::CliError::Usage(format!("无效地址: {t}")));
+    }
+    match t.rsplit_once(':') {
+        Some((h, p)) => {
+            if !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) {
+                Ok(t.to_string())
+            } else if h.contains(':') {
+                // 裸 IPv6（多个冒号、无端口）：补默认端口
+                Ok(format!("{t}:{}", discover::DISCOVERY_PORT))
+            } else {
+                // 明确写了端口但不是数字：别拼成 "host:abc:28718" 这种误导性地址，直接报错
+                Err(cli::error::CliError::Usage(format!("端口不是数字: {t}")))
+            }
+        }
+        None => Ok(format!("{t}:{}", discover::DISCOVERY_PORT)),
     }
 }
 
@@ -880,7 +905,7 @@ fn run(args: &[String]) -> Result<(), cli::error::CliError> {
             Ok(())
         }
         "send" => {
-            let to = normalize_to(&value(args, "--to")?);
+            let to = normalize_to(&value(args, "--to")?)?;
             let dirs = values(args, "--dir");
             if dirs.is_empty() {
                 return Err(usage_err("send needs at least one --dir"));
@@ -989,7 +1014,7 @@ fn run(args: &[String]) -> Result<(), cli::error::CliError> {
         }
         "dests" => {
             // v0.16：只查对端可选落点，不传文件。握手与正式发送一致，因此同样受信任门禁约束。
-            let to = normalize_to(&value(args, "--to")?);
+            let to = normalize_to(&value(args, "--to")?)?;
             let peer_fp = match opt(args, "--peer-fp") {
                 Some(f) => Some(f),
                 None => discover_fp_for(&to).map(|(fp, _)| fp),
@@ -1819,11 +1844,13 @@ mod tests {
     /// 不带端口时补默认端口，否则底层会报 invalid socket address。
     #[test]
     fn normalize_to_adds_default_port() {
-        assert_eq!(normalize_to("192.168.95.100"), "192.168.95.100:28718");
-        assert_eq!(normalize_to("192.168.95.100:54418"), "192.168.95.100:54418");
-        assert_eq!(normalize_to(" 192.168.95.100 "), "192.168.95.100:28718");
-        // 端口不是数字时按缺端口处理，不能当成合法端口放过
-        assert_eq!(normalize_to("192.168.95.100:abc"), "192.168.95.100:abc:28718");
+        assert_eq!(normalize_to("192.168.95.100").unwrap(), "192.168.95.100:28718");
+        assert_eq!(normalize_to("192.168.95.100:54418").unwrap(), "192.168.95.100:54418");
+        assert_eq!(normalize_to(" 192.168.95.100 ").unwrap(), "192.168.95.100:28718");
+        // 端口写了但不是数字：直接报错，不能拼成 "host:abc:28718" 误导
+        assert!(normalize_to("192.168.95.100:abc").is_err());
+        assert_eq!(normalize_to("[::1]:53318").unwrap(), "[::1]:53318");
+        assert_eq!(normalize_to("[::1]").unwrap(), "[::1]:28718");
         assert_eq!(port_of("192.168.95.100"), 28718);
     }
 

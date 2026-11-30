@@ -12,7 +12,7 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tc_core::daemon::Config;
 use tc_core::discover::{announce_loop, announcement_for, listen as discover_listen};
 use tc_core::manifest::{local_device, DeviceInfo};
@@ -247,6 +247,8 @@ pub fn start_receiver_with(config_json: &str, notifier: Option<Notifier>) -> Res
                     if r.query_only {
                         continue;
                     }
+                    // 有一场成功会话就清掉旧的 lastError，避免界面一直显示早已过期的错误
+                    *rt2.last_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
                     rt2.sessions.fetch_add(1, Ordering::Relaxed);
                     rt2.bytes.fetch_add(r.bytes, Ordering::Relaxed);
                     // 只在会话真正结束（含中断）时通知一次，不按块通知，避免大文件刷屏刷声。
@@ -269,12 +271,14 @@ pub fn start_receiver_with(config_json: &str, notifier: Option<Notifier>) -> Res
                 Err(e) => {
                     // 未见过的设备会走到这里：原因（如 untrusted xxxxxxxx）留给界面提示，
                     // 同时门禁已把这次尝试记进 trust.jsonl，界面「待确认」里能直接批准
-                    *rt2.last_error.lock().expect("last_error poisoned") = Some(e.to_string());
+                    *rt2.last_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(e.to_string());
+                    // 小幅退避：若错误来自 accept 层（而非单次会话），避免无退避的忙循环耗电。
+                    std::thread::sleep(Duration::from_millis(200));
                 }
             }
         }
     });
-    *rt.thread.lock().expect("thread poisoned") = Some(worker);
+    *rt.thread.lock().unwrap_or_else(|e| e.into_inner()) = Some(worker);
 
     // 端口取自实际监听地址，而不是写死 53318：测试里用随机端口时公告的也得是同一个。
     // 发送组播不需要 WifiManager 的 MulticastLock（那玩意儿是收组播才要），所以这里不碰 Android API。
@@ -293,13 +297,13 @@ pub fn start_receiver_with(config_json: &str, notifier: Option<Notifier>) -> Res
         let worker = thread::spawn(move || {
             announce_loop(ann, std::time::Duration::from_secs(5), &stop3);
         });
-        *rt.announce.lock().expect("announce poisoned") = Some(worker);
+        *rt.announce.lock().unwrap_or_else(|e| e.into_inner()) = Some(worker);
     }
 
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     handles()
         .lock()
-        .expect("handles poisoned")
+        .unwrap_or_else(|e| e.into_inner())
         .insert(id, rt);
     Ok(id)
 }
@@ -307,7 +311,7 @@ pub fn start_receiver_with(config_json: &str, notifier: Option<Notifier>) -> Res
 /// 停止接收端。Accept 是阻塞的，所以主动连一次自己把循环唤醒到检查 stop 的那一轮；
 /// 这条唤醒连接会留下一条无害的 EOF 错误日志，不影响数据。
 pub fn stop_receiver(id: u64) -> bool {
-    let rt = match handles().lock().expect("handles poisoned").get(&id) {
+    let rt = match handles().lock().unwrap_or_else(|e| e.into_inner()).get(&id) {
         Some(r) => r.clone(),
         None => return false,
     };
@@ -315,15 +319,34 @@ pub fn stop_receiver(id: u64) -> bool {
     // v0.20：接收端都停了就不该再接受配对，令牌一并作废，不留一张还能用的码在内存里
     pair_tokens_for(&rt.identity_dir).revoke();
     // 广播线程自己分片轮询 stop，最多 200ms 就退出；这里 join 保证停止后不再发公告
-    if let Some(h) = rt.announce.lock().expect("announce poisoned").take() {
+    if let Some(h) = rt.announce.lock().unwrap_or_else(|e| e.into_inner()).take() {
         let _ = h.join();
     }
     let _ = TcpStream::connect(&rt.listen);
+    // 异步回收：worker 阻塞在 accept，刚才的唤醒连接让它走到检查 stop 的那轮退出。
+    // 若此刻正在收一个大文件，join 会等它收完——不能放在调用方（Android UI 线程）上，
+    // 否则「停止常驻」会卡界面。这里用独立线程 join + 移除句柄 + 释放 Runtime（含 JNI 全局引用）。
+    let reap = rt.clone();
+    let id2 = id;
+    std::thread::spawn(move || {
+        if let Some(h) = reap
+            .thread
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            let _ = h.join();
+        }
+        handles()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&id2);
+    });
     true
 }
 
 pub fn status_json(id: u64) -> Option<String> {
-    let rt = handles().lock().expect("handles poisoned").get(&id)?.clone();
+    let rt = handles().lock().unwrap_or_else(|e| e.into_inner()).get(&id)?.clone();
     Some(
         json!({
             "running": !rt.stop.load(Ordering::Relaxed),
@@ -331,7 +354,7 @@ pub fn status_json(id: u64) -> Option<String> {
             "bytes": rt.bytes.load(Ordering::Relaxed),
             "listen": rt.listen,
             "trustMode": rt.trust_mode,
-            "lastError": rt.last_error.lock().expect("last_error poisoned").clone(),
+            "lastError": rt.last_error.lock().unwrap_or_else(|e| e.into_inner()).clone(),
         })
         .to_string(),
     )
@@ -348,7 +371,7 @@ fn pair_tokens_for(dir: &str) -> Arc<PairTokens> {
     let mut g = PAIR_TOKENS
         .get_or_init(|| Mutex::new(HashMap::new()))
         .lock()
-        .expect("pair tokens poisoned");
+        .unwrap_or_else(|e| e.into_inner());
     g.entry(dir.to_string())
         .or_insert_with(|| Arc::new(PairTokens::new()))
         .clone()

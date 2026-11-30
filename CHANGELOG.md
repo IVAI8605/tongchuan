@@ -14,6 +14,9 @@
 - 修复（Android · 真机验证）：**修正 Android 8.1 上 `Environment.isExternalStorageManager()` 的 NoSuchMethodError 启动崩溃**；`SendService` 并发启动补 startForeground、onDestroy 复位；截图发送先判运行中；FileServeProvider 前缀越界；copyToCache 残留 .partial；主线程 IO 移后台、生命周期回调清理；引导不再覆盖用户停止常驻。
 - 修复（fpk · 脚本）：卸载前把 identity/config/queue 备份到 `@appshare`（平台会删 @appdata）；`main.sh` 改用户配置前先留 `.bak`。
 - 修复（Windows · 源码，待 Windows 构建验证）：`config_destination` 同时剥单引号；右键菜单校验并清洗局域网公告内容。
+- 修复（JNI/生命周期）：`stop_receiver` 改为后台 join 接收线程并移除句柄/释放 JNI 全局引用（反复启停不再泄漏、端口能立刻重绑）；接收线程只在成功会话后清旧错误、错误分支加退避；FFI 边界不再对中毒锁 `expect` 崩溃。
+- 修复（CLI）：`--to` 端口写了非数字直接报错（不再拼出 `host:abc:28718` 的误导地址）；`trust list --json` 明细行改用独立 `TRUST_PEER` kind。
+- 修复（fpk 构建）：同版本 `.fpk` 不再静默覆盖，已存在需显式 `--force`。
 - 新增文档 [质量评估：为何反复出 bug](docs/2026-11-30_质量评估-为何反复出bug.md)。
 - 验证：NAS `cargo test --workspace` 全绿（176 项）；Android release 出包并装真机华为 DUB-AL00（Android 8.1）通过启动/引导/常驻监听 28718/NAS→手机端到端发送 `verdict=OK` 落盘。
 

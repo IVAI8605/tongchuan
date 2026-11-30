@@ -24,6 +24,7 @@ import math
 import os
 import shutil
 import struct
+import sys
 import subprocess
 import tarfile
 import tempfile
@@ -284,6 +285,11 @@ def build():
                 tar_add(tf, "wizard/install", wf.read())
 
     out_path = os.path.join(OUT, "%s-%s-linux-x64.fpk" % (APP_NAME, APP_VERSION))
+    # 同版本产物不静默覆盖：已发布过的 <ver>.fpk 被新内容顶掉会与归档/已分发副本不一致。
+    if os.path.exists(out_path) and "--force" not in sys.argv:
+        raise SystemExit(
+            "目标已存在: %s（同版本不自动覆盖；确认要重打请加 --force）" % out_path
+        )
     with open(out_path, "wb") as f:
         f.write(gz(out_tar.getvalue(), 9))
     digest = hashlib.sha256(open(out_path, "rb").read()).hexdigest()
