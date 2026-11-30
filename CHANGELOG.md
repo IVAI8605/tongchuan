@@ -34,7 +34,13 @@
 - 修复（核心 · 进度串台）：`RECV_ACTIVE/BYTES/TOTAL` 加归属 id，换会话即让旧数据流线程的写入失效。此前上一场会话的残留线程会把字节数算进下一场，界面进度数字串台。
 - 修复（Windows · 落点越界）：新增 `safe_rel_under()`，拒绝绝对路径/盘符/UNC/`..` 段。此前发送方给的 `roots[0]` 直接 `dest.join()`，而 `join` 遇绝对路径会整个替换掉 dest，「打开落点」可能被引导去开任意目录。
 - 质量门禁（新增）：`scripts/gate.sh` 一条命令跑 6 类必过闸（fmt / clippy `-D warnings` / test / 禁锁中毒 expect 与 `todo!` / 禁明文私钥 / fpk 语法）；`.github/workflows/ci.yml` 在 push/PR 自动跑；`docs/2026-11-30_质量门禁与PR自查.md` 给按类别的自查清单。清理 31 处锁中毒 `expect` 改为 `unwrap_or_else(into_inner)`，`cargo fmt --all` 全仓归一。
-- 验证：NAS `cargo test --workspace` 全绿（176 项）、`bash scripts/gate.sh` → GATE PASS；三端 1.6.0 全部出包并校验——Linux fpk（`verify-fpk.py` PASS）、Android APK 装真机华为 DUB-AL00（Android 8.1，监听 28718、无 FATAL、`REQUEST_INSTALL_PACKAGES` 已声明）、Windows NSIS 安装包（PC 构建机 makensis 产出 4.75 MB PE32）；NAS→手机端到端发送 `verdict=OK` 且 sha256 与源文件一致。
+- 修复（JNI · 高危）：`startReceiver` 的 panic 默认值原为 0，但内层失败一律返回 -1（Android 用 `if (h < 0)` 判失败）。panic 时返回 0 会被当成「启动成功、句柄 0」——界面显示正在等待接收但实际没有接收端；若 worker 已 spawn，端口还被泄漏线程占住，之后重启一直 bind 失败。改为返回 -1。
+- 修复（JNI · 发送活动）：`SEND_ACTIVE` 改为 RAII（`SendActiveGuard` 的 Drop 复位）。此前 panic 被边界捕获后会跳过复位，发送页永久卡在「发送中」再也发不了。
+- 修复（JNI · 接收 worker）：门禁构建与通知回调原先不在 `catch_unwind` 内，那两处 panic 会让 worker 线程静默死亡、`status` 仍报 running 但端口无人 accept。门禁改为 `Option` + 循环内退避重试，通知回调单独兜住。
+- 修复（核心 · 进度归属）：`RecvActiveGuard` 的 Drop 改为「CAS 成功才清 ACTIVE」。原写法 CAS 后再 `load==0` 判断，两步之间新会话可能已写入新归属，旧会话会误清新会话的 ACTIVE。
+- 修复（JNI · 契约）：进度 JSON 缺省分支补齐全部字段（原只有 `active/percent`，与 `TcNative.java` 声明不符）；`validateConfig` 补上 Java 声明。
+- 质量门禁（增补）：`scripts/gate.sh` 新增「JNI 导出 ↔ Java 声明 一致性」检查——Java 有而 Rust 没导出是致命的 `UnsatisfiedLinkError`，Rust 多余导出给 NOTE。该检查实测已检出 `validateConfig` 缺失。
+- 验证：NAS `cargo test --workspace` 全绿（178 项）、`bash scripts/gate.sh` → GATE PASS；三端 1.6.0 全部出包并校验——Linux fpk（`verify-fpk.py` PASS）、Android APK 装真机华为 DUB-AL00（Android 8.1，监听 28718、无 FATAL、`REQUEST_INSTALL_PACKAGES` 已声明）、Windows NSIS 安装包（PC 构建机 makensis 产出 4.75 MB PE32）；NAS→手机端到端发送 `verdict=OK` 且 sha256 与源文件一致。
 
 ## v1.5.1 — 2026-11-30 00:40
 
