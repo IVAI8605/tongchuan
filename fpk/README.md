@@ -4,7 +4,7 @@
 
 ## 版本
 
-- fpk 版本取自根 `Cargo.toml` 的 `workspace.package.version`（与三端统一；当前 `1.5.1`），可用环境变量 `TC_FPK_VERSION` 覆盖。
+- fpk 版本取自根 `Cargo.toml` 的 `workspace.package.version`（与三端统一；当前 `1.6.0`），可用环境变量 `TC_FPK_VERSION` 覆盖。
 - 内含的 `tc` 二进制取自当前源码的 release 构建。
 
 ## 构建
@@ -21,7 +21,12 @@ python3 fpk/build-fpk.py
 ## 安装 / 上架
 
 - **手动安装（网页）**：飞牛「应用中心 → 手动安装」上传 fpk；无签名的第三方 fpk 需在网页版 App Center 勾选「签名风险」确认后才能装（手机端 App 点确认会失败）。
-- **命令行安装（本机 root，可自动化）**：本机 `appcenter-cli install-fpk` 走「本地应用」通道，会打印 `Accepting package signature risk for local application [x].` 后安装未签名包。前提：App Center 的「手动安装」开关开着；**已装状态必须先卸载**；**卸载会删 `/vol1/@appdata/tongchuan`，必须先备份、装完恢复**。用共享脚本一条龙（备份→卸载→恢复→安装→启动→验证）：`AI/_tool/bin/fnos-fpk-install -n <fpk>` 预演、加 `-y` 执行（提权通道自动选：本机 docker 可用 + appcenter-cli 免密，可零密码；DSH 会话 NoNewPrivs=1 时用 `danger-full-access` 运行）。详见 [飞牛 CLI 安装未签名 FPK 实测](../docs/2026-11-30_飞牛CLI安装未签名FPK实测.md)。
+- **命令行安装（本机 root，可自动化）**：本机 `appcenter-cli install-fpk` 走「本地应用」通道，会打印 `Accepting package signature risk for local application [x].` 后安装未签名包。前提：App Center 的「手动安装」开关开着；**已装状态必须先卸载**；**卸载会删 `/vol1/@appdata/tongchuan`，必须先备份、装完恢复**。用共享脚本一条龙（备份→卸载→恢复→安装→启动→验证）：`AI/_tool/bin/fnos-fpk-install -n <fpk>` 预演、加 `-y` 执行（提权通道自动选：本机 docker 可用 + appcenter-cli 免密，可零密码；DSH 会话 NoNewPrivs=1 时用 `danger-full-access` 运行）。
+  **必须带 `-e <向导env文件>`**：`wizard/install` 里 `wizard_port` 是 `required`，网页安装有向导界面填，CLI 没界面，不传会报 `wizard required field wizard_port not found`（错误码 19000，脚本显示成 `Something wrong with environment variables.`）导致装不上。模板见 [`wizard/install.env.example`](wizard/install.env.example)：
+  ```bash
+  cp fpk/wizard/install.env.example /tmp/tc-wizard.env   # 按需改端口/模式
+  AI/_tool/bin/fnos-fpk-install -y -e /tmp/tc-wizard.env "$PWD/dist/tongchuan-1.6.0-linux-x64.fpk"
+  ```详见 [飞牛 CLI 安装未签名 FPK 实测](../docs/2026-11-30_飞牛CLI安装未签名FPK实测.md)。
 - **上架应用中心**：提交同一份 fpk；包内不写死任何私有卷路径，默认接收落点在共享文件夹 `tongchuan` 下，符合通用分发。
 
 ## 默认行为
