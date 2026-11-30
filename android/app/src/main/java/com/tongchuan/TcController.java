@@ -72,6 +72,10 @@ public class TcController {
 
     /** 启停是异步的：这段时间内不要用真实状态覆盖「正在启动/停止…」 */
     private volatile boolean recvPending;
+    /** recvPending 期间「用户想要的终态」：true=想启动，false=想停止。 */
+    private volatile boolean pendingWantRunning;
+    /** recvPending 的绝对截止时刻；超过就自愈复位，不依赖等待 tick 是否还活着。 */
+    private volatile long recvPendingDeadline;
     /** 首次安装的引导是否还没结束；只有这一次结束时才自动拉起常驻。 */
     private boolean guideGatePending;
     /** v1.4.1：上一轮是否正在接收；用于在「接收结束」这一拍刷新「最近接收」列表 */
@@ -202,9 +206,12 @@ public class TcController {
     }
 
     public void onPause() {
-        // 界面不在前台就别再刷了，省电也避免持有 Activity 引用；
-        // 连同 waitRecvState 的延迟 tick 一起清掉，避免旋屏/退出后对旧 Activity 回调与刷 JNI。
-        uiTick.removeCallbacksAndMessages(null);
+        // 界面不在前台就别再刷了，省电也避免持有 Activity 引用。
+        // 注意：这里只能摘掉每秒状态轮询 recvTick，不能 removeCallbacksAndMessages(null)。
+        // 那条会把 waitRecvState 的启停等待 tick 一起清掉，而 recvPending 的复位点只在
+        // waitRecvState 里——用户在「启动中/停止中」那几秒切后台（按 Home、锁屏、来电、
+        // 弹权限页都会触发 onPause），回来就永久卡在「正在切换…」，按钮再也点不动。
+        uiTick.removeCallbacks(recvTick);
     }
 
     public void onDestroy() {
@@ -477,6 +484,8 @@ public class TcController {
         ensureNotificationPermission();
         setWantRunning(true);
         recvPending = true;
+        pendingWantRunning = wantRunning;
+        recvPendingDeadline = System.currentTimeMillis() + (wantRunning ? 16000 : 7000);
         ui.setRecvPending(true);
         ui.setStatusText("常驻：正在启动…（等待端口就绪）");
         ui.setStatusOk(false);
@@ -487,6 +496,8 @@ public class TcController {
     public void stopRecv() {
         setWantRunning(false);
         recvPending = true;
+        pendingWantRunning = wantRunning;
+        recvPendingDeadline = System.currentTimeMillis() + (wantRunning ? 16000 : 7000);
         ui.setRecvPending(true);
         ui.setStatusText("常驻：正在停止…");
         ui.setStatusOk(false);
@@ -1812,6 +1823,17 @@ public class TcController {
         ui.setStatusText(sb.toString());
         ui.setStatusOk(ready);
         ui.setRecvRunning(svcRunning);
+        // 兜底自愈：recvPending 只该在「点了启停、还在等结果」这段时间为 true。
+        // 如果实际状态已经落到目标态（启动了/停了），说明等待 tick 已经没必要再挂着
+        // （例如那几秒里切过后台、tick 被系统回收），这里直接把标记复位，
+        // 避免按钮永久 disabled。不依赖 tick 是否还活着。
+        if (recvPending) {
+            boolean settled = pendingWantRunning ? ready : !svcRunning;
+            if (settled || System.currentTimeMillis() > recvPendingDeadline) {
+                recvPending = false;
+                ui.setRecvPending(false);
+            }
+        }
         ui.setRecvPending(recvPending);
         ui.setKeepAliveEnabled(KeepAliveService.isEnabled(activity));
         ui.setHasAllFilesAccess(Dest.hasAllFilesAccess());

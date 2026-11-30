@@ -1240,11 +1240,18 @@ fn route(
                 Ok(v) => v,
                 Err(_) => return (400, "text/plain", b"bad json".to_vec()),
             };
-            let mut mode_change: Option<(String, String)> = None;
-            // 只持 config 锁做内存修改并克隆一份快照；落盘放到锁外做。
-            // 原因：save() 是同步磁盘 IO，持锁写盘会把状态页/发送/信任这些只读配置的请求一起堵住。
-            let snapshot = {
+            // 落盘顺序必须等于修改顺序，所以 config_save 锁要从「改内存」之前就拿着，
+            // 一直到写完盘才放。否则两个重叠的 POST 可能 A 先改内存、B 后改并先落盘，
+            // 然后 A 再把自己的旧快照写上去 —— B 的修改被静默回退。
+            // 期间只持有 config 锁极短一段（改内存+克隆），不持锁做磁盘 IO，
+            // 所以状态页/发送/信任这些只读配置的请求不会被慢盘堵住。
+            let _save = state.config_save.lock().unwrap_or_else(|e| e.into_inner());
+            let (snapshot, previous, mode_change) = {
                 let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
+                // 留一份改前副本：落盘失败要回滚，否则内存是新的、磁盘是旧的，
+                // 界面显示已生效、重启又变回去，而且 trust_mode 变更会绕过 warn 审计。
+                let previous = cfg.clone();
+                let mut mode_change: Option<(String, String)> = None;
                 if let Some(a) = v.get("alias").and_then(|x| x.as_str()) {
                     cfg.alias = a.trim().chars().take(64).collect();
                 }
@@ -1259,18 +1266,20 @@ fn route(
                         cfg.trust_mode = m;
                     }
                 }
-                cfg.clone()
+                (cfg.clone(), previous, mode_change)
             };
-            {
-                // 串行化落盘：并发两次保存不许交错写同一个文件
-                let _save = state.config_save.lock().unwrap_or_else(|e| e.into_inner());
-                if let Err(e) = snapshot.save(&state.config_path) {
-                    state.log("error", &format!("保存配置失败: {e}"));
-                    return (500, "text/plain", b"save failed".to_vec());
+            if let Err(e) = snapshot.save(&state.config_path) {
+                // 回滚内存，让「内存状态」与「磁盘状态」始终一致
+                {
+                    let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
+                    *cfg = previous;
                 }
+                state.log("error", &format!("保存配置失败（已回滚内存）: {e}"));
+                return (500, "text/plain", b"save failed".to_vec());
             }
             if let Some((from, to)) = mode_change {
-                // open 等于临时放开落盘入口，必须留 warn 级日志，事后能查出谁在什么时候切的
+                // open 等于临时放开落盘入口，必须留 warn 级日志，事后能查出谁在什么时候切的。
+                // 放在落盘成功之后：没写进磁盘的切换不该被记成「已发生」。
                 state.log(
                     "warn",
                     &format!("信任模式由 {from} 切到 {to}（管理页设置）"),
@@ -1376,6 +1385,72 @@ mod tests {
         let cfg = st.config.lock().unwrap();
         assert_eq!(cfg.alias, "新名字");
         assert!(!cfg.auto_accept);
+    }
+
+    /// 落盘失败时内存必须回滚：否则界面显示「已改」，重启又变回去，
+    /// 而且 trust_mode 的 warn 审计会绕过去（没写进磁盘却记成已切）。
+    #[test]
+    fn settings_rolls_back_memory_when_save_fails() {
+        let (st, lim) = fixture("rollback");
+        let before = st.config.lock().unwrap().alias.clone();
+        // 把配置文件的位置换成一个同名目录，save 必然失败（不用另造 state）
+        let real_path = st.config_path.clone();
+        std::fs::remove_file(&real_path).ok();
+        std::fs::create_dir_all(&real_path).unwrap();
+        let (code, _, _) = call(
+            &st,
+            "POST",
+            "/api/settings",
+            br#"{"alias":"should-not-stick"}"#,
+            "fp",
+            &lim,
+        );
+        assert_eq!(code, 500, "落盘失败必须回 500");
+        assert_eq!(
+            st.config.lock().unwrap().alias,
+            before,
+            "落盘失败后内存必须回滚到改前的值"
+        );
+        // 收尾：把目录删掉，避免影响其它用例
+        std::fs::remove_dir_all(&real_path).ok();
+    }
+
+    /// 并发保存不许丢更新：最终磁盘内容必须包含最后一次请求的改动。
+    #[test]
+    fn settings_serialize_concurrent_saves() {
+        let (st, lim) = fixture("concurrent");
+        let st2 = st.clone();
+        let h = std::thread::spawn(move || {
+            let lim2 = RateLimit {
+                hits: Mutex::new(Vec::new()),
+            };
+            call(
+                &st2,
+                "POST",
+                "/api/settings",
+                br#"{"alias":"first-writer"}"#,
+                "fp",
+                &lim2,
+            )
+        });
+        let _ = call(
+            &st,
+            "POST",
+            "/api/settings",
+            br#"{"alias":"second-writer"}"#,
+            "fp",
+            &lim,
+        );
+        let _ = h.join().unwrap();
+        // 磁盘上的内容必须与内存一致（不允许出现「内存乙、磁盘甲」）
+        let mem = st.config.lock().unwrap().clone();
+        let disk = crate::daemon::Config::load(&st.config_path)
+            .expect("磁盘配置可读")
+            .expect("磁盘上应有配置文件");
+        assert_eq!(
+            disk.alias, mem.alias,
+            "磁盘与内存必须一致，不能有未落盘的修改"
+        );
     }
 
     #[test]

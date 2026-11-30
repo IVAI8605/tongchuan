@@ -46,11 +46,17 @@ backup_one identity
 backup_one config.toml
 backup_one queue
 
-# 关键身份文件最终校验：identity 目录存在就必须能看到 key 或 cer，否则说明没备全
+# 关键身份文件最终校验：只有「源里确实有东西」时才要求备份非空。
+# 早期版本这里无条件要求非空，但 `cmd/main stop` 会先 mkdir -p identity，
+# 于是「装完没启动过/端口被占没生成身份」的用户会得到一个空 identity 目录，
+# 备份正常却判失败 -> 卸载被永久阻断，用户再也卸不掉。
+# 判空用 ls -A：`*` 不匹配隐藏文件，会把「只有 .keep」这类情况误判为空。
 if [ -d "${DATA_DIR}/identity" ]; then
-    if ! ls "${BK}/identity/"* >/dev/null 2>&1; then
-        echo "tongchuan uninstall: 备份后 identity 目录为空，中止卸载" >&2
-        exit 1
+    if [ -n "$(ls -A "${DATA_DIR}/identity" 2>/dev/null)" ]; then
+        if [ -z "$(ls -A "${BK}/identity" 2>/dev/null)" ]; then
+            echo "tongchuan uninstall: 源 identity 非空但备份为空，中止卸载" >&2
+            exit 1
+        fi
     fi
 fi
 

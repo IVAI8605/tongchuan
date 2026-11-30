@@ -829,13 +829,31 @@ fn safe_rel_under(dest: &Path, rel: &str) -> Option<PathBuf> {
     }
     let mut out = dest.to_path_buf();
     for seg in normalized.split('/') {
-        if seg.is_empty() || seg == "." {
+        // Win32 路径解析会剥掉每段尾随的空格与点（`.. ` 等价于 `..`，`foo.` 等价于 `foo`），
+        // 所以必须先按 Windows 的规则归一，再判断是不是 `..`；
+        // 否则 `.. /.. /.. ` 这种写法能逐级跳出去。
+        let t = seg.trim_end_matches([' ', '.']);
+        if t.is_empty() {
+            // 原本就是 "." / ".." / "" / 全空格：前两种是穿越，后两种是空段
+            if seg.contains("..") {
+                return None;
+            }
             continue;
         }
-        if seg == ".." {
+        if t == ".." {
             return None;
         }
-        out.push(seg);
+        // Windows 设备保留名：不是逃逸，但拼出来的路径打不开，直接拒掉更好排障
+        let upper = t.to_ascii_uppercase();
+        let base = upper.split('.').next().unwrap_or("");
+        let reserved = matches!(base, "CON" | "PRN" | "AUX" | "NUL")
+            || (base.len() == 4
+                && (base.starts_with("COM") || base.starts_with("LPT"))
+                && base.as_bytes()[3].is_ascii_digit());
+        if reserved {
+            return None;
+        }
+        out.push(t);
     }
     Some(out)
 }
