@@ -70,13 +70,19 @@ fn full_transfer_keeps_tree_empty_dirs_and_separate_roots() {
     assert!(report.wall_us > 0, "接收端数据阶段墙钟应 > 0");
     let transferred = report.bytes.saturating_sub(report.skipped_bytes);
     let expect_bps = transferred.saturating_mul(1_000_000) / report.wall_us;
-    assert_eq!(report.avg_bps, expect_bps, "接收端均速必须等于 传输字节/墙钟");
+    assert_eq!(
+        report.avg_bps, expect_bps,
+        "接收端均速必须等于 传输字节/墙钟"
+    );
 
     assert_eq!(
         fs::read_to_string(dest.join("项目A/src/main.rs")).unwrap(),
         "fn main() {}\n"
     );
-    assert_eq!(fs::read_to_string(dest.join("项目A/a.txt")).unwrap(), "hello");
+    assert_eq!(
+        fs::read_to_string(dest.join("项目A/a.txt")).unwrap(),
+        "hello"
+    );
     assert_eq!(
         fs::read_to_string(dest.join("备份/src/main.rs")).unwrap(),
         "different content"
@@ -171,7 +177,8 @@ fn received_file_keeps_source_mtime() {
     let stamp = 1_500_000_000u64;
     let when = std::time::UNIX_EPOCH + Duration::from_secs(stamp);
     let f = fs::OpenOptions::new().write(true).open(&file_path).unwrap();
-    f.set_times(fs::FileTimes::new().set_modified(when)).unwrap();
+    f.set_times(fs::FileTimes::new().set_modified(when))
+        .unwrap();
     drop(f);
 
     let dest = root.join("recv");
@@ -361,9 +368,8 @@ fn tls_interrupted_transfer_resumes() {
         config: server_config(&id).unwrap(),
     };
     let d2 = dest.clone();
-    let h2 = thread::spawn(move || {
-        run_receiver_with(&acc2, &d2, None, None, &HashMap::new()).unwrap()
-    });
+    let h2 =
+        thread::spawn(move || run_receiver_with(&acc2, &d2, None, None, &HashMap::new()).unwrap());
     let o2 = TlsOpener {
         addr: a2,
         config: client_config(id.fingerprint).unwrap(),
@@ -394,9 +400,7 @@ fn wrong_fingerprint_is_rejected() {
         config: server_config(&id).unwrap(),
     };
     let dest2 = dest.clone();
-    let recv = thread::spawn(move || {
-        run_receiver_with(&acc, &dest2, None, None, &HashMap::new())
-    });
+    let recv = thread::spawn(move || run_receiver_with(&acc, &dest2, None, None, &HashMap::new()));
     let mut wrong = id.fingerprint;
     wrong[0] ^= 0xff;
     let opener = TlsOpener {
@@ -477,8 +481,7 @@ fn discovery_announce_is_received() {
         reply: false,
     };
     let own = own_fp.clone();
-    let listener =
-        thread::spawn(move || discover::listen(Duration::from_secs(2), &own).unwrap());
+    let listener = thread::spawn(move || discover::listen(Duration::from_secs(2), &own).unwrap());
     thread::sleep(Duration::from_millis(200));
     discover::announce(&ann).unwrap();
     let peers = listener.join().unwrap();
@@ -548,7 +551,10 @@ fn sending_individual_files_groups_by_parent_dir() {
     assert_eq!(send.files, 2, "只应发送被选中的两个文件");
     assert!(dest.join("Camera/a.jpg").exists());
     assert!(dest.join("Camera/b.jpg").exists());
-    assert!(!dest.join("Camera/unselected.jpg").exists(), "未选中的文件不能跟着发出去");
+    assert!(
+        !dest.join("Camera/unselected.jpg").exists(),
+        "未选中的文件不能跟着发出去"
+    );
 }
 
 /// v0.11：成功发送时接收端回报落点文件夹；取消在块边界生效，接收端留下可续传的半成品。
@@ -568,7 +574,11 @@ fn dest_folder_is_reported_and_cancel_stops_transfer() {
     let r1 = run_sender(&addr1, std::slice::from_ref(&src)).unwrap();
     h1.join().unwrap();
     assert_eq!(r1.verdict, "OK");
-    assert_eq!(r1.dest_dirs, vec!["Download".to_string()], "要能告诉用户传到哪个文件夹");
+    assert_eq!(
+        r1.dest_dirs,
+        vec!["Download".to_string()],
+        "要能告诉用户传到哪个文件夹"
+    );
     assert!(dest.join("Download/big.bin").exists());
 
     // ---- 第二轮：新的目标目录，第一块之后取消 ----
@@ -585,7 +595,9 @@ fn dest_folder_is_reported_and_cancel_stops_transfer() {
         }
     };
     let r2 = run_sender_with_device_control(
-        &PlainOpener { addr: addr2.clone() },
+        &PlainOpener {
+            addr: addr2.clone(),
+        },
         &[src],
         None,
         local_device(),
@@ -596,7 +608,10 @@ fn dest_folder_is_reported_and_cancel_stops_transfer() {
     assert!(err.contains("取消"), "取消应给出可读原因，实际：{err}");
     // 接收端要么报错退出、要么正常收尾；关键是留了 .tcpart 供下次续传
     let _ = h2.join();
-    assert!(has_part_file(&dest2), "取消后应留下 .tcpart 以便续传：{dest2:?}");
+    assert!(
+        has_part_file(&dest2),
+        "取消后应留下 .tcpart 以便续传：{dest2:?}"
+    );
 }
 
 /// 递归找 `.tcpart`：取消时半成品在落点子目录里，不是接收目录的根下。
@@ -636,7 +651,11 @@ fn second_send_skips_identical_files_but_still_sends_changed_ones() {
     let s1 = run_sender(&addr1, std::slice::from_ref(&album)).unwrap();
     let r1 = h1.join().unwrap();
     assert_eq!(s1.verdict, "OK");
-    assert_eq!((s1.files_skipped, r1.skipped_files), (0, 0), "第一次没有可跳过的文件");
+    assert_eq!(
+        (s1.files_skipped, r1.skipped_files),
+        (0, 0),
+        "第一次没有可跳过的文件"
+    );
 
     // 第二轮：内容一字不差，全部跳过
     let (l2, addr2) = listener_and_addr();
@@ -650,7 +669,10 @@ fn second_send_skips_identical_files_but_still_sends_changed_ones() {
     assert_eq!(r2.blocks_written, 0);
     assert!(r2.verified);
     // 只留原文件，不生成「a (1).txt」这种副本
-    assert!(!dest.join("相册/a (1).txt").exists(), "同内容文件不应重复落盘");
+    assert!(
+        !dest.join("相册/a (1).txt").exists(),
+        "同内容文件不应重复落盘"
+    );
     assert!(!dest.join("相册/sub/b (1).bin").exists());
 
     // 第三轮：改掉一个文件，只有它被重传，另一个继续跳过
@@ -773,7 +795,11 @@ fn parallel_streams_split_one_large_file() {
     let r = recv.join().unwrap();
 
     assert_eq!(sent.verdict, "OK");
-    assert_eq!(sent.streams, 4, "默认应开 4 条数据流，实际 {}", sent.streams);
+    assert_eq!(
+        sent.streams, 4,
+        "默认应开 4 条数据流，实际 {}",
+        sent.streams
+    );
     assert_eq!(r.streams_used, 4, "接收端报告的数据流数应与协商一致");
     assert!(r.verified, "多流乱序落盘后仍须通过全量校验");
     assert_eq!(
@@ -796,7 +822,8 @@ fn many_small_files_leave_no_part_or_map_residue() {
         let p = src.join(format!("p{i}.jpg"));
         write_file(&p, format!("photo-{i}").as_bytes());
         let f = fs::OpenOptions::new().write(true).open(&p).unwrap();
-        f.set_times(fs::FileTimes::new().set_modified(when)).unwrap();
+        f.set_times(fs::FileTimes::new().set_modified(when))
+            .unwrap();
     }
     let dest = base.join("dest");
     fs::create_dir_all(&dest).unwrap();

@@ -35,7 +35,10 @@ pub fn start(state: Arc<DaemonState>, req: SendRequest) -> io::Result<()> {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "目标设备为空"));
     }
     if req.paths.is_empty() {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "没有要发送的路径"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "没有要发送的路径",
+        ));
     }
     // 逐个确认：拖拽进来的一批里只要有一个不在了，就在开始前说清楚是哪个
     for p in &req.paths {
@@ -126,17 +129,17 @@ pub fn start(state: Arc<DaemonState>, req: SendRequest) -> io::Result<()> {
     });
     if let Err(e) = spawned {
         // 线程创建失败（极端资源耗尽）：把任务置 failed 并明确回错，不能让 running() 恒真
-        let mut slot = spawn_guard.send_job.lock().unwrap_or_else(|e| e.into_inner());
+        let mut slot = spawn_guard
+            .send_job
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if let Some(job) = slot.as_mut() {
             job.phase = "failed".into();
             job.ok = false;
             job.reason = Some(format!("发送线程创建失败: {e}"));
             job.finished_at = Some(now_secs());
         }
-        return Err(io::Error::new(
-            io::ErrorKind::Other,
-            format!("无法启动发送线程: {e}"),
-        ));
+        return Err(io::Error::other(format!("无法启动发送线程: {e}")));
     }
     Ok(())
 }
@@ -209,7 +212,11 @@ fn run(state: Arc<DaemonState>, req: SendRequest, paths: Vec<PathBuf>, fingerpri
                 job.ok = r.verdict == "OK";
                 job.percent = if job.ok { 100 } else { job.percent };
                 job.files_skipped = r.files_skipped;
-                job.reason = if job.ok { None } else { Some(r.verdict.clone()) };
+                job.reason = if job.ok {
+                    None
+                } else {
+                    Some(r.verdict.clone())
+                };
             }
             Err(e) => {
                 job.phase = "failed".into();

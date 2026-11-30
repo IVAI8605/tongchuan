@@ -13,7 +13,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const MAP_HEADER: &str = "#tc-map v3";
 
 fn map_header(entry: &FileEntry) -> String {
-    format!("{MAP_HEADER} {BLOCK_SIZE} {} {}\n", entry.size, entry.blake3)
+    format!(
+        "{MAP_HEADER} {BLOCK_SIZE} {} {}\n",
+        entry.size, entry.blake3
+    )
 }
 
 /// 位图头是否与本文件身份一致。只有 v3 且块大小、文件大小、源根哈希全对才算可续传；
@@ -220,7 +223,12 @@ impl PartFile {
                 fs::write(&map_path, map_header(entry))?;
             }
             // 追加句柄常驻，避免每块重复 open/close；写入量从 O(块数) 降到每块一行
-            Some(OpenOptions::new().append(true).create(true).open(&map_path)?)
+            Some(
+                OpenOptions::new()
+                    .append(true)
+                    .create(true)
+                    .open(&map_path)?,
+            )
         };
 
         if received.is_empty() {
@@ -426,7 +434,12 @@ impl PartFile {
     fn append_map(&mut self, idx: u32) -> io::Result<()> {
         // 句柄被释放过就按位图路径重新追加打开；SAF 场景不释放，这里不会触发
         if self.map_file.is_none() && self.reopen_safe {
-            self.map_file = Some(OpenOptions::new().append(true).create(true).open(&self.map_path)?);
+            self.map_file = Some(
+                OpenOptions::new()
+                    .append(true)
+                    .create(true)
+                    .open(&self.map_path)?,
+            );
         }
         if let Some(f) = self.map_file.as_mut() {
             f.write_all(format!("{idx}\n").as_bytes())?;
@@ -575,7 +588,6 @@ impl PartFile {
             Err(e) => Err(e),
         }
     }
-
 }
 
 /// 接收端落盘后端。
@@ -942,7 +954,11 @@ mod tests {
         let entry = sample_entry(16);
         // 伪造上次失败留下的半成品与位图（内容故意写坏，证明不会被信任）
         fs::write(&dest, vec![9u8; 16]).unwrap();
-        fs::write(&map, format!("{MAP_HEADER} {BLOCK_SIZE} 16 {}\n0\n", entry.blake3)).unwrap();
+        fs::write(
+            &map,
+            format!("{MAP_HEADER} {BLOCK_SIZE} 16 {}\n0\n", entry.blake3),
+        )
+        .unwrap();
 
         let p = PartFile::open(&dest, &entry).unwrap();
         assert_eq!(p.missing(), vec![0], "小文件必须整份重传");
@@ -1036,7 +1052,11 @@ mod tests {
         p.write_block(0, &[7u8; 16]).unwrap();
         p.finalize_aside(&final_path).unwrap();
 
-        assert_eq!(fs::read(&final_path).unwrap(), vec![7u8; 16], "本次文件占源文件名");
+        assert_eq!(
+            fs::read(&final_path).unwrap(),
+            vec![7u8; 16],
+            "本次文件占源文件名"
+        );
         assert_eq!(
             fs::read(dir.join("a (1).txt")).unwrap(),
             b"old content",

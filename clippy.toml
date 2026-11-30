@@ -1,0 +1,8 @@
+# clippy 门禁阈值：这些是「有意为之」的复杂度，不让它们把门禁卡死。
+# 真正的正确性/安全隐患（unwrap 跨 FFI、锁中毒 expect、吞错等）用 deny 单独管。
+
+# 会话/协议层有些函数参数确实多（帧、清单、缓存、控制位…），拆结构体反而更难读。
+too-many-arguments-threshold = 16
+
+# 复杂类型同理：协议状态机里 HashMap<usize, Arc<Mutex<PartFile>>> 这类是领域表达，不强行抽 alias。
+type-complexity-threshold = 400

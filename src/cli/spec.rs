@@ -222,8 +222,8 @@ pub static COMMANDS: &[CmdSpec] = &[
         },
     ];
 
-use std::collections::HashSet;
 use crate::cli::error::CliError;
+use std::collections::HashSet;
 
 /// 在业务分发前校验参数：识别全局选项、命令名、未知选项、数值范围。
 /// 返回命令名（剥离全局选项后）；裸调用返回 "help"。
@@ -308,7 +308,9 @@ pub fn validate(args: &[String]) -> Result<String, CliError> {
                 CliError::Usage(format!("{key} must be an integer in {min}-{max}, got {v}"))
             })?;
             if n < min || n > max {
-                return Err(CliError::Usage(format!("{key} must be {min}-{max}, got {n}")));
+                return Err(CliError::Usage(format!(
+                    "{key} must be {min}-{max}, got {n}"
+                )));
             }
         }
     }
@@ -328,7 +330,15 @@ mod tests {
     fn config_is_accepted_where_main_reads_it() {
         // 审查发现：这几条命令的代码都读 --config，spec 漏登记会把合法调用拒成 unknown option。
         let cases: &[&[&str]] = &[
-            &["send", "--config", "X", "--to", "127.0.0.1:1", "--dir", "/tmp"],
+            &[
+                "send",
+                "--config",
+                "X",
+                "--to",
+                "127.0.0.1:1",
+                "--dir",
+                "/tmp",
+            ],
             &["dests", "--config", "X", "--to", "127.0.0.1:1"],
             &["resend", "--config", "X"],
             &["flush", "--config", "X", "--dir", "/tmp"],
@@ -348,9 +358,33 @@ mod tests {
     fn invalid_numeric_values_are_usage_errors() {
         // 审查发现：给了值但 parse 失败时旧代码 `if let Ok(n)` 直接跳过，非法值被静默吞掉。
         let cases: &[&[&str]] = &[
-            &["recv", "--listen", "127.0.0.1:1", "--dest", "/tmp", "--streams", "9"],
-            &["recv", "--listen", "127.0.0.1:1", "--dest", "/tmp", "--streams", "0"],
-            &["recv", "--listen", "127.0.0.1:1", "--dest", "/tmp", "--streams", "abc"],
+            &[
+                "recv",
+                "--listen",
+                "127.0.0.1:1",
+                "--dest",
+                "/tmp",
+                "--streams",
+                "9",
+            ],
+            &[
+                "recv",
+                "--listen",
+                "127.0.0.1:1",
+                "--dest",
+                "/tmp",
+                "--streams",
+                "0",
+            ],
+            &[
+                "recv",
+                "--listen",
+                "127.0.0.1:1",
+                "--dest",
+                "/tmp",
+                "--streams",
+                "abc",
+            ],
             &["history", "--limit", "abc"],
             &["history", "--limit", "-1"],
             &["discover", "--timeout", "abc"],
@@ -369,14 +403,27 @@ mod tests {
     #[test]
     fn valid_numeric_values_are_accepted() {
         let cases: &[&[&str]] = &[
-            &["recv", "--listen", "127.0.0.1:1", "--dest", "/tmp", "--streams", "8"],
+            &[
+                "recv",
+                "--listen",
+                "127.0.0.1:1",
+                "--dest",
+                "/tmp",
+                "--streams",
+                "8",
+            ],
             &["history", "--limit", "0"],
             &["discover", "--timeout", "1"],
             &["queue", "--dir", "/tmp", "--window", "0"],
         ];
         for c in cases {
             let args: Vec<String> = c.iter().map(|s| s.to_string()).collect();
-            assert!(validate(&args).is_ok(), "{} 应合法: {:?}", c.join(" "), validate(&args));
+            assert!(
+                validate(&args).is_ok(),
+                "{} 应合法: {:?}",
+                c.join(" "),
+                validate(&args)
+            );
         }
     }
 

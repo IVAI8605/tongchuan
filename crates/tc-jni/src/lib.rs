@@ -248,12 +248,7 @@ pub fn start_receiver_with(config_json: &str, notifier: Option<Notifier>) -> Res
                     want_streams,
                 )
             }))
-            .unwrap_or_else(|_| {
-                Err(std::io::Error::new(
-                    std::io::ErrorKind::Other,
-                    "接收线程 panic（已恢复，继续监听）",
-                ))
-            });
+            .unwrap_or_else(|_| Err(std::io::Error::other("接收线程 panic（已恢复，继续监听）")));
             match step {
                 Ok(r) => {
                     // v0.16：只查落点的会话不是接收，不计数也不弹通知
@@ -295,7 +290,12 @@ pub fn start_receiver_with(config_json: &str, notifier: Option<Notifier>) -> Res
 
     // 端口取自实际监听地址，而不是写死 53318：测试里用随机端口时公告的也得是同一个。
     // 发送组播不需要 WifiManager 的 MulticastLock（那玩意儿是收组播才要），所以这里不碰 Android API。
-    if let Some(port) = cfg.listen.rsplit(':').next().and_then(|p| p.parse::<u16>().ok()) {
+    if let Some(port) = cfg
+        .listen
+        .rsplit(':')
+        .next()
+        .and_then(|p| p.parse::<u16>().ok())
+    {
         let mut dev = local_device();
         if !cfg.alias.is_empty() {
             dev.name = cfg.alias.clone();
@@ -342,12 +342,7 @@ pub fn stop_receiver(id: u64) -> bool {
     let reap = rt.clone();
     let id2 = id;
     std::thread::spawn(move || {
-        if let Some(h) = reap
-            .thread
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take()
-        {
+        if let Some(h) = reap.thread.lock().unwrap_or_else(|e| e.into_inner()).take() {
             let _ = h.join();
         }
         handles()
@@ -359,7 +354,11 @@ pub fn stop_receiver(id: u64) -> bool {
 }
 
 pub fn status_json(id: u64) -> Option<String> {
-    let rt = handles().lock().unwrap_or_else(|e| e.into_inner()).get(&id)?.clone();
+    let rt = handles()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&id)?
+        .clone();
     Some(
         json!({
             "running": !rt.stop.load(Ordering::Relaxed),
@@ -800,7 +799,11 @@ pub extern "system" fn Java_com_tongchuan_TcNative_stopReceiver(
     _class: JClass<'_>,
     handle: jlong,
 ) -> jboolean {
-    if stop_receiver(handle as u64) { 1 } else { 0 }
+    if stop_receiver(handle as u64) {
+        1
+    } else {
+        0
+    }
 }
 
 #[no_mangle]
@@ -953,11 +956,14 @@ pub extern "system" fn Java_com_tongchuan_TcNative_pairIssue<'local>(
     addr: JString<'local>,
     name: JString<'local>,
 ) -> jstring {
-    let (dir, addr, name): (String, String, String) =
-        match (env.get_string(&dir), env.get_string(&addr), env.get_string(&name)) {
-            (Ok(d), Ok(a), Ok(n)) => (d.into(), a.into(), n.into()),
-            _ => return std::ptr::null_mut(),
-        };
+    let (dir, addr, name): (String, String, String) = match (
+        env.get_string(&dir),
+        env.get_string(&addr),
+        env.get_string(&name),
+    ) {
+        (Ok(d), Ok(a), Ok(n)) => (d.into(), a.into(), n.into()),
+        _ => return std::ptr::null_mut(),
+    };
     match env.new_string(pair_issue_json(&dir, &addr, &name)) {
         Ok(v) => v.into_raw(),
         Err(_) => std::ptr::null_mut(),
@@ -972,11 +978,14 @@ pub extern "system" fn Java_com_tongchuan_TcNative_pairStatus<'local>(
     addr: JString<'local>,
     name: JString<'local>,
 ) -> jstring {
-    let (dir, addr, name): (String, String, String) =
-        match (env.get_string(&dir), env.get_string(&addr), env.get_string(&name)) {
-            (Ok(d), Ok(a), Ok(n)) => (d.into(), a.into(), n.into()),
-            _ => return std::ptr::null_mut(),
-        };
+    let (dir, addr, name): (String, String, String) = match (
+        env.get_string(&dir),
+        env.get_string(&addr),
+        env.get_string(&name),
+    ) {
+        (Ok(d), Ok(a), Ok(n)) => (d.into(), a.into(), n.into()),
+        _ => return std::ptr::null_mut(),
+    };
     match env.new_string(pair_status_json(&dir, &addr, &name)) {
         Ok(v) => v.into_raw(),
         Err(_) => std::ptr::null_mut(),
@@ -1056,9 +1065,14 @@ pub extern "system" fn Java_com_tongchuan_TcNative_sendJson<'local>(
     let identity_dir = grab(&mut env, &identity_dir);
     let device_name = grab(&mut env, &device_name);
     let dest_id_str = grab(&mut env, &dest_id).unwrap_or_default();
-    let (Some(target), Some(peer_fp), Some(paths), Some(code), Some(dir), Some(name)) =
-        (target, peer_fp, paths_json, pair_code, identity_dir, device_name)
-    else {
+    let (Some(target), Some(peer_fp), Some(paths), Some(code), Some(dir), Some(name)) = (
+        target,
+        peer_fp,
+        paths_json,
+        pair_code,
+        identity_dir,
+        device_name,
+    ) else {
         return std::ptr::null_mut();
     };
     match env.new_string(send_json(
@@ -1101,7 +1115,9 @@ pub extern "system" fn Java_com_tongchuan_TcNative_listDestinations<'local>(
         return std::ptr::null_mut();
     };
     let name = device_name.unwrap_or_default();
-    match env.new_string(list_destinations_json(&target, &peer_fp, &code, &dir, &name)) {
+    match env.new_string(list_destinations_json(
+        &target, &peer_fp, &code, &dir, &name,
+    )) {
         Ok(v) => v.into_raw(),
         Err(_) => std::ptr::null_mut(),
     }
@@ -1171,7 +1187,11 @@ pub extern "system" fn Java_com_tongchuan_TcNative_discoverPeers<'local>(
         Ok(s) => s.into(),
         Err(_) => return std::ptr::null_mut(),
     };
-    let ms = if timeout_ms <= 0 { 6000 } else { timeout_ms as u64 };
+    let ms = if timeout_ms <= 0 {
+        6000
+    } else {
+        timeout_ms as u64
+    };
     match env.new_string(discover_peers_json(ms, &dir)) {
         Ok(v) => v.into_raw(),
         Err(_) => std::ptr::null_mut(),
@@ -1183,9 +1203,9 @@ mod tests {
     use super::*;
     use serde_json::Value;
     use std::path::PathBuf;
+    use tc_core::run_sender_with;
     use tc_core::tls::client_config_with_identity;
     use tc_core::transport::TlsOpener;
-    use tc_core::run_sender_with;
 
     fn base() -> PathBuf {
         std::env::var("TC_TEST_DIR")
@@ -1224,7 +1244,13 @@ mod tests {
         // P3 起接收端默认 closed：测试发送端也得先被批准，否则会被门禁挡下
         let sender = Identity::load_or_create(&dir.join("sender")).unwrap();
         TrustStore::new(&id_dir)
-            .approve(&sender.fingerprint_hex(), "测试发送端", "test-pc", "windows", "test")
+            .approve(
+                &sender.fingerprint_hex(),
+                "测试发送端",
+                "test-pc",
+                "windows",
+                "test",
+            )
             .unwrap();
 
         let src = dir.join("src/项目A");
@@ -1285,7 +1311,13 @@ mod tests {
         // 同上：先批准发送端身份，这条用例验证的是通知次数而不是门禁
         let sender = Identity::load_or_create(&dir.join("sender")).unwrap();
         TrustStore::new(&id_dir)
-            .approve(&sender.fingerprint_hex(), "测试发送端", "test-pc", "windows", "test")
+            .approve(
+                &sender.fingerprint_hex(),
+                "测试发送端",
+                "test-pc",
+                "windows",
+                "test",
+            )
             .unwrap();
 
         let src = dir.join("src/通知测试");
@@ -1295,7 +1327,10 @@ mod tests {
             addr,
             config: client_config_with_identity(identity.fingerprint, &sender).unwrap(),
         };
-        assert_eq!(run_sender_with(&opener, &[src], None).unwrap().verdict, "OK");
+        assert_eq!(
+            run_sender_with(&opener, &[src], None).unwrap().verdict,
+            "OK"
+        );
 
         thread::sleep(std::time::Duration::from_millis(300));
         assert_eq!(hits.load(Ordering::Relaxed), 1, "一次会话只该通知一次");
@@ -1368,7 +1403,9 @@ mod tests {
             .approve(&sender.fingerprint_hex(), "", "test-pc", "windows", "test")
             .unwrap();
         assert_eq!(
-            run_sender_with(&opener, std::slice::from_ref(&src), None).unwrap().verdict,
+            run_sender_with(&opener, std::slice::from_ref(&src), None)
+                .unwrap()
+                .verdict,
             "OK"
         );
         assert!(dest.join("信任测试/a.txt").exists());
@@ -1397,6 +1434,4 @@ mod tests {
         assert!(!stop_receiver(u64::MAX - 7));
         assert!(status_json(u64::MAX - 7).is_none());
     }
-
 }
-

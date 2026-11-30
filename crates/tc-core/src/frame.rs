@@ -96,7 +96,11 @@ impl FrameHeader {
 }
 
 /// `?Sized`：会话层直接传 `&mut dyn Stream`，多流路径里不再额外包一层具体类型。
-pub fn write_frame<W: Write + ?Sized>(w: &mut W, header: &FrameHeader, payload: &[u8]) -> io::Result<()> {
+pub fn write_frame<W: Write + ?Sized>(
+    w: &mut W,
+    header: &FrameHeader,
+    payload: &[u8],
+) -> io::Result<()> {
     // 长度以真实负载为准，避免调用方忘记同步 header.length 导致对端读错位
     let mut h = header.clone();
     h.length = payload.len() as u32;

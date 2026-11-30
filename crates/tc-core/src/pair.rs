@@ -111,7 +111,7 @@ impl PairTokens {
     pub fn issue(&self) -> io::Result<ActiveToken> {
         let token = random_token()?;
         let expires = now_secs() + self.ttl;
-        let mut g = self.inner.lock().expect("pair tokens poisoned");
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.active = Some((token.clone(), expires));
         // 重新生成是用户主动作废旧码的行为，失败计数也一并清零
         g.failures.clear();
@@ -128,7 +128,7 @@ impl PairTokens {
     }
 
     pub fn active_at(&self, now: i64) -> Option<ActiveToken> {
-        let mut g = self.inner.lock().expect("pair tokens poisoned");
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         match &g.active {
             Some((token, exp)) if *exp >= now => Some(ActiveToken {
                 token: token.clone(),
@@ -145,7 +145,7 @@ impl PairTokens {
 
     /// 立即作废。返回 true 表示确实撤销了一个尚未过期的令牌。
     pub fn revoke(&self) -> bool {
-        let mut g = self.inner.lock().expect("pair tokens poisoned");
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let had = g.active.take().is_some();
         g.failures.clear();
         had
@@ -163,7 +163,7 @@ impl PairTokens {
         if normalized.len() != PAIR_TOKEN_LEN {
             return ConsumeResult::None;
         }
-        let mut g = self.inner.lock().expect("pair tokens poisoned");
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let Some((token, exp)) = g.active.clone() else {
             // 没有生成过任何令牌：猜也猜不到，不必记失败
             return ConsumeResult::None;
@@ -286,7 +286,9 @@ impl PairPayload {
             }
         }
         if v != "1" {
-            return Err(format!("配对二维码版本 {v} 不受支持，请升级到 v0.20.0 及以上"));
+            return Err(format!(
+                "配对二维码版本 {v} 不受支持，请升级到 v0.20.0 及以上"
+            ));
         }
         if !valid_addr(&addr) {
             return Err(format!("二维码里的地址不合规：{addr}"));
@@ -476,7 +478,10 @@ mod tests {
     fn expired_token_is_rejected_and_cleared() {
         let t = PairTokens::with_ttl(600);
         let a = t.issue().unwrap();
-        assert_eq!(t.consume_at(&a.token, a.expires + 1), ConsumeResult::Expired);
+        assert_eq!(
+            t.consume_at(&a.token, a.expires + 1),
+            ConsumeResult::Expired
+        );
         assert!(t.active_at(a.expires + 1).is_none());
     }
 
@@ -563,7 +568,10 @@ mod tests {
         let a = tokens.issue().unwrap();
         let fp_hex = fp(0x11);
 
-        match gate.evaluate(Some([0x11; 32]), &device(), Some(&a.token)).unwrap() {
+        match gate
+            .evaluate(Some([0x11; 32]), &device(), Some(&a.token))
+            .unwrap()
+        {
             GateVerdict::Allow => {}
             GateVerdict::Deny(r) => panic!("应当放行，却被拒绝：{r}"),
         }
@@ -587,16 +595,19 @@ mod tests {
         let a = tokens.issue().unwrap();
 
         assert!(matches!(
-            gate.evaluate(Some([0x22; 32]), &device(), Some("ZZZZZZZZZZ")).unwrap(),
+            gate.evaluate(Some([0x22; 32]), &device(), Some("ZZZZZZZZZZ"))
+                .unwrap(),
             GateVerdict::Deny(_)
         ));
         assert!(matches!(
-            gate.evaluate(Some([0x22; 32]), &device(), Some(&a.token)).unwrap(),
+            gate.evaluate(Some([0x22; 32]), &device(), Some(&a.token))
+                .unwrap(),
             GateVerdict::Allow
         ));
         // 同一令牌已消费，第二台设备拿它来也不行
         assert!(matches!(
-            gate.evaluate(Some([0x33; 32]), &device(), Some(&a.token)).unwrap(),
+            gate.evaluate(Some([0x33; 32]), &device(), Some(&a.token))
+                .unwrap(),
             GateVerdict::Deny(_)
         ));
     }

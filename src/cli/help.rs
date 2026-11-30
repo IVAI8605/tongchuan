@@ -40,7 +40,10 @@ fn render_one(spec: &CmdSpec) -> String {
         for arg in spec.args {
             let req = if arg.required { "必填" } else { "可选" };
             let val = if arg.takes_value { " 值" } else { "" };
-            out.push_str(&format!("  {:<16} {:<4}{:<4} {}\n", arg.name, req, val, arg.help));
+            out.push_str(&format!(
+                "  {:<16} {:<4}{:<4} {}\n",
+                arg.name, req, val, arg.help
+            ));
         }
     }
     out

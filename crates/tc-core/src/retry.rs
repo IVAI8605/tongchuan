@@ -94,7 +94,10 @@ mod tests {
 
     #[test]
     fn env_override_is_parsed_and_broken_values_fall_back() {
-        assert_eq!(parse_delays(Some("1,2")), vec![Duration::from_secs(1), Duration::from_secs(2)]);
+        assert_eq!(
+            parse_delays(Some("1,2")),
+            vec![Duration::from_secs(1), Duration::from_secs(2)]
+        );
         // 写坏时不能变成「不重试」，必须回到默认节奏
         assert_eq!(parse_delays(Some("abc")).len(), 3);
         assert_eq!(parse_delays(Some("")).len(), 3);
@@ -106,20 +109,43 @@ mod tests {
         assert!(is_retryable(&net));
         assert!(is_retryable(&io::Error::from(io::ErrorKind::UnexpectedEof)));
         // 配对码不对、版本不一致在项目里都是 InvalidData，重试无意义
-        assert!(!is_retryable(&io::Error::new(io::ErrorKind::InvalidData, "pair code mismatch")));
+        assert!(!is_retryable(&io::Error::new(
+            io::ErrorKind::InvalidData,
+            "pair code mismatch"
+        )));
         assert!(!is_retryable(&io::Error::from(io::ErrorKind::NotFound)));
-        assert!(!is_retryable(&io::Error::from(io::ErrorKind::PermissionDenied)));
+        assert!(!is_retryable(&io::Error::from(
+            io::ErrorKind::PermissionDenied
+        )));
     }
 
     #[test]
     fn classify_separates_disk_and_permission_from_network() {
         use std::io::ErrorKind::*;
-        assert_eq!(classify(&io::Error::from(ConnectionRefused)), ErrorClass::Network);
-        assert_eq!(classify(&io::Error::from(StorageFull)), ErrorClass::DiskFull);
-        assert_eq!(classify(&io::Error::from(QuotaExceeded)), ErrorClass::DiskFull);
-        assert_eq!(classify(&io::Error::from(FileTooLarge)), ErrorClass::DiskFull);
-        assert_eq!(classify(&io::Error::from(PermissionDenied)), ErrorClass::Permission);
-        assert_eq!(classify(&io::Error::from(ReadOnlyFilesystem)), ErrorClass::Permission);
+        assert_eq!(
+            classify(&io::Error::from(ConnectionRefused)),
+            ErrorClass::Network
+        );
+        assert_eq!(
+            classify(&io::Error::from(StorageFull)),
+            ErrorClass::DiskFull
+        );
+        assert_eq!(
+            classify(&io::Error::from(QuotaExceeded)),
+            ErrorClass::DiskFull
+        );
+        assert_eq!(
+            classify(&io::Error::from(FileTooLarge)),
+            ErrorClass::DiskFull
+        );
+        assert_eq!(
+            classify(&io::Error::from(PermissionDenied)),
+            ErrorClass::Permission
+        );
+        assert_eq!(
+            classify(&io::Error::from(ReadOnlyFilesystem)),
+            ErrorClass::Permission
+        );
         assert_eq!(classify(&io::Error::from(InvalidData)), ErrorClass::Fatal);
 
         // 磁盘满/无权限绝不能当网络错误去重试，否则白等十几分钟

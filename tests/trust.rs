@@ -57,7 +57,10 @@ fn revoke_from_another_store_takes_effect_immediately() {
     let cli_side = TrustStore::new(&d);
     assert!(cli_side.revoke(FP_A, "manual", "联调").unwrap());
 
-    assert!(!daemon_side.is_trusted(FP_A).unwrap(), "同一实例应立即看到撤销");
+    assert!(
+        !daemon_side.is_trusted(FP_A).unwrap(),
+        "同一实例应立即看到撤销"
+    );
 }
 
 #[test]
@@ -93,9 +96,8 @@ fn rename_only_changes_alias_and_never_creates_trust() {
 fn bad_lines_are_skipped_and_counted() {
     let d = dir("badlines");
     let file = d.join("trust.jsonl");
-    let good = format!(
-        r#"{{"ts":1762779600,"op":"add","fp":"{FP_A}","alias":"可用设备","by":"manual"}}"#
-    );
+    let good =
+        format!(r#"{{"ts":1762779600,"op":"add","fp":"{FP_A}","alias":"可用设备","by":"manual"}}"#);
     fs::write(
         &file,
         format!(
@@ -153,7 +155,10 @@ fn identity_dir_falls_back_to_config_file() {
     let cfg = d.join("config.toml");
     fs::write(
         &cfg,
-        format!("identity_dir = '{}'\n", ident.display().to_string().replace('\\', "/")),
+        format!(
+            "identity_dir = '{}'\n",
+            ident.display().to_string().replace('\\', "/")
+        ),
     )
     .unwrap();
 

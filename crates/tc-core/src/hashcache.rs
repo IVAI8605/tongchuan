@@ -144,7 +144,11 @@ impl HashCache {
         if fs::write(&self.path, text.as_bytes()).is_ok() {
             st.lines = st.rows.len();
         }
-        st.sink = OpenOptions::new().append(true).create(true).open(&self.path).ok();
+        st.sink = OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(&self.path)
+            .ok();
     }
 }
 
@@ -157,7 +161,8 @@ mod tests {
     use super::*;
 
     fn temp_cache(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("tc-hashcache-{}-{}", name, std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("tc-hashcache-{}-{}", name, std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         dir.join("hash-cache.jsonl")
     }
@@ -170,13 +175,13 @@ mod tests {
         let file = path.with_file_name("a.bin");
         cache.record(&file, 100, 1_700_000_000, "abc");
 
-        assert_eq!(
-            cache.get(&file, 100, 1_700_000_000).as_deref(),
-            Some("abc")
-        );
+        assert_eq!(cache.get(&file, 100, 1_700_000_000).as_deref(), Some("abc"));
         assert_eq!(cache.get(&file, 101, 1_700_000_000), None, "大小变了");
         assert_eq!(cache.get(&file, 100, 1_700_000_001), None, "时间变了");
-        assert_eq!(cache.get(&file.with_file_name("b.bin"), 100, 1_700_000_000), None);
+        assert_eq!(
+            cache.get(&file.with_file_name("b.bin"), 100, 1_700_000_000),
+            None
+        );
     }
 
     /// 重启后能从文件恢复；坏行跳过，后面的好行照常生效。

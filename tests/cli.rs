@@ -56,7 +56,10 @@ fn unknown_option_is_rejected_with_nonzero_exit() {
     let out = bin().args(["version", "--bogus"]).output().unwrap();
     assert!(!out.status.success(), "未知选项应返回非 0");
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("unknown option"), "stderr 应指出未知选项: {err}");
+    assert!(
+        err.contains("unknown option"),
+        "stderr 应指出未知选项: {err}"
+    );
 }
 
 #[test]
@@ -65,10 +68,23 @@ fn streams_range_is_validated() {
     // 改用 recv 并补齐必填参数，让校验走到数值范围；validate 在 bind 前就拒，不会挂起。
     let dest = std::env::temp_dir().join("tc-cli-streams-range-check");
     let out = bin()
-        .args(["recv", "--listen", "127.0.0.1:0", "--dest", dest.to_str().unwrap(), "--streams", "0"])
+        .args([
+            "recv",
+            "--listen",
+            "127.0.0.1:0",
+            "--dest",
+            dest.to_str().unwrap(),
+            "--streams",
+            "0",
+        ])
         .output()
         .unwrap();
-    assert_eq!(out.status.code(), Some(2), "--streams 0 应 exit 2: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "--streams 0 应 exit 2: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("1-8"), "应说明取值范围: {err}");
 }
@@ -78,10 +94,23 @@ fn non_numeric_streams_is_rejected() {
     // --streams abc 旧版被静默吞掉、按默认 4 流起监听；现在必须在 bind 前 exit 2。
     let dest = std::env::temp_dir().join("tc-cli-streams-abc-check");
     let out = bin()
-        .args(["recv", "--listen", "127.0.0.1:0", "--dest", dest.to_str().unwrap(), "--streams", "abc"])
+        .args([
+            "recv",
+            "--listen",
+            "127.0.0.1:0",
+            "--dest",
+            dest.to_str().unwrap(),
+            "--streams",
+            "abc",
+        ])
         .output()
         .unwrap();
-    assert_eq!(out.status.code(), Some(2), "--streams abc 应 exit 2: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "--streams abc 应 exit 2: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert!(String::from_utf8_lossy(&out.stderr).contains("streams"));
 }
 
@@ -110,23 +139,43 @@ fn json_output_for_core_commands() {
     // version
     let out = bin().args(["--json", "version"]).output().unwrap();
     assert!(out.status.success());
-    let v: serde_json::Value = serde_json::from_str(String::from_utf8_lossy(&out.stdout).trim()).unwrap();
+    let v: serde_json::Value =
+        serde_json::from_str(String::from_utf8_lossy(&out.stdout).trim()).unwrap();
     assert_eq!(v["kind"], "VERSION");
     assert!(v["version"].as_str().is_some());
 
     // discover：短超时，输出 DISCOVER 事件
-    let out = bin().args(["--json", "discover", "--timeout", "1"]).output().unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    let line = String::from_utf8_lossy(&out.stdout).lines().next().unwrap().to_string();
+    let out = bin()
+        .args(["--json", "discover", "--timeout", "1"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let line = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .next()
+        .unwrap()
+        .to_string();
     let v: serde_json::Value = serde_json::from_str(&line).unwrap();
     assert_eq!(v["kind"], "DISCOVER");
     assert!(v["count"].is_u64(), "count 应是数字");
 
     // identity：临时目录
     let dir = std::env::temp_dir().join(format!("tc-cli-identity-{}", std::process::id()));
-    let out = bin().args(["--json", "identity", "--dir", dir.to_str().unwrap()]).output().unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    let v: serde_json::Value = serde_json::from_str(String::from_utf8_lossy(&out.stdout).trim()).unwrap();
+    let out = bin()
+        .args(["--json", "identity", "--dir", dir.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: serde_json::Value =
+        serde_json::from_str(String::from_utf8_lossy(&out.stdout).trim()).unwrap();
     assert_eq!(v["kind"], "IDENTITY");
     assert!(v["fingerprint"].as_str().is_some());
 }
@@ -137,7 +186,10 @@ fn default_output_is_unchanged_text() {
     let out = bin().arg("version").output().unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(!text.trim().starts_with('{'), "默认输出不应是 JSON");
-    assert!(text.trim().chars().all(|c| c.is_ascii_digit() || c == '.'), "默认应为纯版本号");
+    assert!(
+        text.trim().chars().all(|c| c.is_ascii_digit() || c == '.'),
+        "默认应为纯版本号"
+    );
     // 与包版本对齐（不写死数字：每次升版都要改测试会把「版本唯一来源」变成两处）
     assert_eq!(text.trim(), env!("CARGO_PKG_VERSION"), "版本应与包版本一致");
 }
@@ -145,7 +197,11 @@ fn default_output_is_unchanged_text() {
 #[test]
 fn global_json_flag_is_accepted_before_command() {
     let out = bin().args(["--json", "version"]).output().unwrap();
-    assert!(out.status.success(), "--json 放命令前应被接受: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "--json 放命令前应被接受: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 #[test]
@@ -154,7 +210,11 @@ fn version_flag_prints_only_version_and_exits_zero() {
     let out = bin().arg("--version").output().unwrap();
     assert_eq!(out.status.code(), Some(0), "--version 应 exit 0");
     let text = String::from_utf8_lossy(&out.stdout);
-    assert_eq!(text.trim(), env!("CARGO_PKG_VERSION"), "--version 只应打版本号: {text}");
+    assert_eq!(
+        text.trim(),
+        env!("CARGO_PKG_VERSION"),
+        "--version 只应打版本号: {text}"
+    );
     assert!(!text.contains("【传输】"), "--version 不应打总帮助: {text}");
 }
 
@@ -165,15 +225,29 @@ fn help_json_schema_has_version_and_no_unimplemented_switch() {
     let v: serde_json::Value = serde_json::from_str(text.trim()).unwrap();
     let globals = v["global_args"].as_array().unwrap();
     let names: Vec<&str> = globals.iter().filter_map(|a| a["name"].as_str()).collect();
-    assert!(names.contains(&"--version"), "schema 必须保留 --version: {names:?}");
-    assert!(!names.contains(&"--strict-exit"), "未实现的 --strict-exit 必须从 schema 删除: {names:?}");
-    assert!(!text.contains("strict-exit"), "schema 全文不应再有 strict-exit 痕迹");
+    assert!(
+        names.contains(&"--version"),
+        "schema 必须保留 --version: {names:?}"
+    );
+    assert!(
+        !names.contains(&"--strict-exit"),
+        "未实现的 --strict-exit 必须从 schema 删除: {names:?}"
+    );
+    assert!(
+        !text.contains("strict-exit"),
+        "schema 全文不应再有 strict-exit 痕迹"
+    );
 }
 
 #[test]
 fn strict_exit_switch_is_gone() {
     let out = bin().args(["--strict-exit", "version"]).output().unwrap();
-    assert_eq!(out.status.code(), Some(2), "已删除的开关应作为未知选项被拒: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "已删除的开关应作为未知选项被拒: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert!(String::from_utf8_lossy(&out.stderr).contains("unknown option"));
 }
 
@@ -182,7 +256,10 @@ fn help_command_targets_one_command() {
     let out = bin().args(["help", "trust"]).output().unwrap();
     assert_eq!(out.status.code(), Some(0));
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.contains("Usage: tc trust"), "help trust 应给单命令详情: {text}");
+    assert!(
+        text.contains("Usage: tc trust"),
+        "help trust 应给单命令详情: {text}"
+    );
     assert!(text.contains("--alias"), "详情应列出该命令的参数: {text}");
     assert!(!text.contains("【传输】"), "不应回退到总帮助: {text}");
 
@@ -195,4 +272,3 @@ fn help_command_targets_one_command() {
     let bare = bin().arg("help").output().unwrap();
     assert!(String::from_utf8_lossy(&bare.stdout).contains("【传输】"));
 }
-

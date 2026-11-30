@@ -85,7 +85,7 @@ impl TrustStore {
 
     /// 当前信任表。每次调用都先同步文件，保证 CLI 与管理页看到同一份状态。
     pub fn list(&self) -> io::Result<Vec<TrustedPeer>> {
-        let mut g = self.inner.lock().expect("trust poisoned");
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         self.reload_locked(&mut g)?;
         let mut out: Vec<TrustedPeer> = g.peers.values().cloned().collect();
         // 展示按别名排序，别名相同再按指纹，保证两边顺序稳定
@@ -95,21 +95,21 @@ impl TrustStore {
 
     pub fn is_trusted(&self, fp: &str) -> io::Result<bool> {
         let fp = normalize_fp(fp)?;
-        let mut g = self.inner.lock().expect("trust poisoned");
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         self.reload_locked(&mut g)?;
         Ok(g.peers.contains_key(&fp))
     }
 
     pub fn get(&self, fp: &str) -> io::Result<Option<TrustedPeer>> {
         let fp = normalize_fp(fp)?;
-        let mut g = self.inner.lock().expect("trust poisoned");
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         self.reload_locked(&mut g)?;
         Ok(g.peers.get(&fp).cloned())
     }
 
     /// 被门禁拒绝、仍未被批准的来源设备。已批准的不再显示，撤销后重新出现。
     pub fn pending(&self) -> io::Result<Vec<TrustEvent>> {
-        let mut g = self.inner.lock().expect("trust poisoned");
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         self.reload_locked(&mut g)?;
         let mut out: Vec<TrustEvent> = g
             .denied
@@ -118,7 +118,7 @@ impl TrustStore {
             .cloned()
             .collect();
         // 最近的尝试排前面；页面只展示一屏，不需要全量
-        out.sort_by(|a, b| b.ts.cmp(&a.ts));
+        out.sort_by_key(|e| std::cmp::Reverse(e.ts));
         out.truncate(50);
         Ok(out)
     }
@@ -179,7 +179,7 @@ impl TrustStore {
         by: &str,
     ) -> io::Result<TrustedPeer> {
         let fp = normalize_fp(fp)?;
-        let mut g = self.inner.lock().expect("trust poisoned");
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         self.reload_locked(&mut g)?;
         let ev = TrustEvent {
             ts: now_secs(),
@@ -188,7 +188,11 @@ impl TrustStore {
             alias: alias.trim().to_string(),
             name: name.to_string(),
             platform: platform.to_string(),
-            by: if by.trim().is_empty() { "manual".into() } else { by.trim().to_string() },
+            by: if by.trim().is_empty() {
+                "manual".into()
+            } else {
+                by.trim().to_string()
+            },
             note: String::new(),
         };
         append_line(&self.path, &ev)?;
@@ -208,7 +212,7 @@ impl TrustStore {
     /// 撤销只追加事件。本来就不在表里时返回 false，不写无意义的撤销行。
     pub fn revoke(&self, fp: &str, by: &str, note: &str) -> io::Result<bool> {
         let fp = normalize_fp(fp)?;
-        let mut g = self.inner.lock().expect("trust poisoned");
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         self.reload_locked(&mut g)?;
         if !g.peers.contains_key(&fp) {
             return Ok(false);
@@ -220,7 +224,11 @@ impl TrustStore {
             alias: String::new(),
             name: String::new(),
             platform: String::new(),
-            by: if by.trim().is_empty() { "manual".into() } else { by.trim().to_string() },
+            by: if by.trim().is_empty() {
+                "manual".into()
+            } else {
+                by.trim().to_string()
+            },
             note: note.to_string(),
         };
         append_line(&self.path, &ev)?;
@@ -232,9 +240,12 @@ impl TrustStore {
         let fp = normalize_fp(fp)?;
         let alias = alias.trim();
         if alias.is_empty() {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "alias is empty"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "alias is empty",
+            ));
         }
-        let mut g = self.inner.lock().expect("trust poisoned");
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         self.reload_locked(&mut g)?;
         if !g.peers.contains_key(&fp) {
             return Ok(false);
@@ -256,7 +267,7 @@ impl TrustStore {
 
     /// 坏行数量：只用于日志/排障，说明「有行没读进来」，不影响其余记录。
     pub fn bad_lines(&self) -> io::Result<u64> {
-        let mut g = self.inner.lock().expect("trust poisoned");
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         self.reload_locked(&mut g)?;
         Ok(g.bad_lines)
     }

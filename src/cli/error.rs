@@ -8,10 +8,10 @@ use std::io;
 #[allow(dead_code)]
 #[derive(Debug)]
 pub enum CliError {
-    Usage(String),    // exit 2：unknown command/option、缺参、数值范围
+    Usage(String),        // exit 2：unknown command/option、缺参、数值范围
     PeerRejected(String), // exit 3：对端 BUSY/untrusted/版本不兼容（预留，未接线）
-    Config(String),   // exit 4：配置解析失败、白名单不含落点（预留，未接线）
-    Io(io::Error),    // exit 1：其余运行错误
+    Config(String),       // exit 4：配置解析失败、白名单不含落点（预留，未接线）
+    Io(io::Error),        // exit 1：其余运行错误
 }
 
 impl CliError {
@@ -47,9 +47,6 @@ mod tests {
         assert_eq!(CliError::Usage("x".into()).exit_code(), 2);
         assert_eq!(CliError::PeerRejected("x".into()).exit_code(), 3);
         assert_eq!(CliError::Config("x".into()).exit_code(), 4);
-        assert_eq!(
-            CliError::Io(io::Error::other("x")).exit_code(),
-            1
-        );
+        assert_eq!(CliError::Io(io::Error::other("x")).exit_code(), 1);
     }
 }

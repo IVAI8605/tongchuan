@@ -15,7 +15,9 @@ use tc_core::frame::{read_message, write_message};
 use tc_core::manifest::{build_manifest, local_device};
 use tc_core::session::Control;
 use tc_core::transport::PlainAccepter;
-use tc_core::{run_receiver_with, run_sender, HubReport, ReceiverHub, BLOCK_SIZE, PROTOCOL_VERSION};
+use tc_core::{
+    run_receiver_with, run_sender, HubReport, ReceiverHub, BLOCK_SIZE, PROTOCOL_VERSION,
+};
 
 /// 测试产物只创建、不删除，落点与 e2e 一致
 fn test_dir(name: &str) -> PathBuf {
@@ -249,7 +251,15 @@ fn duplicate_destination_is_rejected_then_reusable() {
     // A 单方面占住 dest/same/x.txt：发完清单拿到 MANIFEST_ACK，但一直不给数据连接
     let mut a = raw_session(&addr, "txn-claim");
     let manifest = build_manifest(std::slice::from_ref(&a_dir), local_device()).unwrap();
-    write_message(&mut a, &Control::Manifest { manifest, force: false, dest_id: None }).unwrap();
+    write_message(
+        &mut a,
+        &Control::Manifest {
+            manifest,
+            force: false,
+            dest_id: None,
+        },
+    )
+    .unwrap();
     assert!(matches!(
         read_message::<_, Control>(&mut a).unwrap(),
         Control::ManifestAck { .. }
@@ -353,18 +363,20 @@ fn single_session_rejects_second_device_explicitly() {
     let addr = listener.local_addr().unwrap().to_string();
     let d = dest.clone();
     let rx = thread::spawn(move || {
-        run_receiver_with(
-            &PlainAccepter { listener },
-            &d,
-            None,
-            None,
-            &HashMap::new(),
-        )
+        run_receiver_with(&PlainAccepter { listener }, &d, None, None, &HashMap::new())
     });
 
     let mut first = raw_session(&addr, "txn-first");
     let manifest = build_manifest(&[src], local_device()).unwrap();
-    write_message(&mut first, &Control::Manifest { manifest, force: false, dest_id: None }).unwrap();
+    write_message(
+        &mut first,
+        &Control::Manifest {
+            manifest,
+            force: false,
+            dest_id: None,
+        },
+    )
+    .unwrap();
     assert!(matches!(
         read_message::<_, Control>(&mut first).unwrap(),
         Control::ManifestAck { .. }
@@ -406,4 +418,3 @@ fn single_session_rejects_second_device_explicitly() {
     drop((first, second));
     assert!(rx.join().unwrap().is_err());
 }
-

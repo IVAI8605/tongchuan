@@ -29,7 +29,10 @@ pub struct Identity {
 
 /// 原子写：先写同目录临时文件再 rename，避免崩溃留下半截文件却仍“存在”。
 fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("identity");
+    let name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("identity");
     let tmp = path.with_file_name(format!(".{name}.tmp-{}", std::process::id()));
     fs::write(&tmp, bytes)?;
     match fs::rename(&tmp, path) {
@@ -162,10 +165,7 @@ pub fn client_config_with_identity(
     build_client_config(expected, Some(id))
 }
 
-fn build_client_config(
-    expected: [u8; 32],
-    id: Option<&Identity>,
-) -> io::Result<Arc<ClientConfig>> {
+fn build_client_config(expected: [u8; 32], id: Option<&Identity>) -> io::Result<Arc<ClientConfig>> {
     let provider = Arc::new(default_provider());
     let verifier = PinVerifier {
         expected,
@@ -273,7 +273,8 @@ impl ServerCertVerifier for PinVerifier {
         _ocsp_response: &[u8],
         _now: UnixTime,
     ) -> Result<ServerCertVerified, TlsError> {
-        if !intermediates.is_empty() || *blake3::hash(end_entity.as_ref()).as_bytes() != self.expected
+        if !intermediates.is_empty()
+            || *blake3::hash(end_entity.as_ref()).as_bytes() != self.expected
         {
             return Err(TlsError::General("certificate fingerprint mismatch".into()));
         }

@@ -109,14 +109,22 @@ fn closed_gate_rejects_unknown_then_approve_then_revoke() {
 
     // 3) 批准后立即放行，待确认列表随之清空
     store
-        .approve(&client.fingerprint_hex(), "", "测试手机", "android", "manual")
+        .approve(
+            &client.fingerprint_hex(),
+            "",
+            "测试手机",
+            "android",
+            "manual",
+        )
         .unwrap();
     assert!(store.pending().unwrap().is_empty());
     let report = run_once(&server, &client, gate.clone(), None, &src, &dest).unwrap();
     assert_eq!(report.verdict, "OK");
 
     // 4) 撤销必须在下一场会话立刻生效，而不是等进程重启
-    store.revoke(&client.fingerprint_hex(), "manual", "test").unwrap();
+    store
+        .revoke(&client.fingerprint_hex(), "manual", "test")
+        .unwrap();
     let err = run_once(&server, &client, gate.clone(), None, &src, &dest).unwrap_err();
     assert!(err.contains("untrusted"), "revoke not effective: {err}");
 }
@@ -174,7 +182,10 @@ fn empty_pair_code_never_auto_trusts() {
         &root.join("recv"),
     )
     .unwrap_err();
-    assert!(err.contains("untrusted"), "empty pair code must not trust: {err}");
+    assert!(
+        err.contains("untrusted"),
+        "empty pair code must not trust: {err}"
+    );
     assert!(!store.is_trusted(&client.fingerprint_hex()).unwrap());
 }
 

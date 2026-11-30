@@ -2,8 +2,8 @@
 //! 只用一个极小的 HTTP/1.1 服务，不引入 Web 框架，方便在无 GUI 的 NAS 上单文件部署。
 
 use crate::daemon::{DaemonState, PeerInfo};
-use crate::trust::{TrustEvent, TrustedPeer};
 use crate::queue::now_secs;
+use crate::trust::{TrustEvent, TrustedPeer};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -151,7 +151,7 @@ struct RateLimit {
 impl RateLimit {
     fn allow(&self) -> bool {
         let now = now_secs();
-        let mut h = self.hits.lock().expect("ratelimit poisoned");
+        let mut h = self.hits.lock().unwrap_or_else(|e| e.into_inner());
         h.retain(|t| now - *t < 60);
         if h.len() >= 10 {
             return false;
@@ -410,7 +410,11 @@ fn list_dirs(path: &str, roots: &[PathBuf]) -> io::Result<DirListResp> {
                 continue;
             }
             let p = entry.path().display().to_string();
-            if is_dir { dirs.push(p) } else { files.push(p) }
+            if is_dir {
+                dirs.push(p)
+            } else {
+                files.push(p)
+            }
         }
         (base.display().to_string(), parent)
     };
@@ -419,7 +423,13 @@ fn list_dirs(path: &str, roots: &[PathBuf]) -> io::Result<DirListResp> {
     // 上限只是防止一次返回几万条把页面卡死；两类各自留额，互不挤占
     dirs.truncate(500);
     files.truncate(500);
-    Ok(DirListResp { path: cur, parent, dirs, files, labels })
+    Ok(DirListResp {
+        path: cur,
+        parent,
+        dirs,
+        files,
+        labels,
+    })
 }
 
 /// 判断 path 是否落在任意一个浏览根内。规范化后再比，避免 `..` 跳出白名单。
@@ -593,13 +603,12 @@ fn handle(
     // 请求行/头部限长：必须「边读边限」，不能先 read_line 读完再判长度——
     // 一条不带换行的超长行会把内存吃到 OOM。这里用 take 截断到上限，超了直接 400。
     const MAX_HEADER_BYTES: usize = 16 * 1024;
-    let mut first = String::new();
-    {
+    let first = {
         let mut limited = (&mut reader).take(MAX_HEADER_BYTES as u64 + 1);
         let mut buf = Vec::new();
         limited.read_until(b'\n', &mut buf)?;
-        first = String::from_utf8_lossy(&buf).to_string();
-    }
+        String::from_utf8_lossy(&buf).to_string()
+    };
     if first.is_empty() {
         return Ok(());
     }
@@ -623,13 +632,12 @@ fn handle(
     let mut headers: HashMap<String, String> = HashMap::new();
     let mut header_bytes = 0usize;
     loop {
-        let mut line = String::new();
-        {
+        let line = {
             let mut limited = (&mut reader).take((MAX_HEADER_BYTES + 1) as u64);
             let mut buf = Vec::new();
             limited.read_until(b'\n', &mut buf)?;
-            line = String::from_utf8_lossy(&buf).to_string();
-        }
+            String::from_utf8_lossy(&buf).to_string()
+        };
         if line.is_empty() || line == "\r\n" || line == "\n" {
             break;
         }
@@ -685,7 +693,9 @@ fn handle(
         (
             401,
             "text/plain",
-            "401 未授权：请先打开管理页并用密码登录\n".as_bytes().to_vec(),
+            "401 未授权：请先打开管理页并用密码登录\n"
+                .as_bytes()
+                .to_vec(),
         )
     };
     state.log("debug", &format!("管理页 {method} {path} -> {code}"));
@@ -733,7 +743,13 @@ fn handle_setup(
     let sid = auth.new_session();
     let cookie = format!("manage_session={sid}; Path=/; HttpOnly; SameSite=Strict");
     state.log("info", "管理页已设置密码");
-    write_response(&mut stream, 200, "application/json", r#"{"ok":true}"#.as_bytes(), Some(&cookie))
+    write_response(
+        &mut stream,
+        200,
+        "application/json",
+        r#"{"ok":true}"#.as_bytes(),
+        Some(&cookie),
+    )
 }
 
 /// 只认本机回环地址：127.0.0.1 / ::1。不把 127.0.0.0/8 整个段或网卡地址算本机。
@@ -776,7 +792,13 @@ fn handle_login(
     if auth.verify(&pw) {
         let sid = auth.new_session();
         let cookie = format!("manage_session={sid}; Path=/; HttpOnly; SameSite=Strict");
-        write_response(&mut stream, 200, "application/json", r#"{"ok":true}"#.as_bytes(), Some(&cookie))
+        write_response(
+            &mut stream,
+            200,
+            "application/json",
+            r#"{"ok":true}"#.as_bytes(),
+            Some(&cookie),
+        )
     } else {
         state.log("warn", "管理页登录失败");
         write_response(
@@ -854,12 +876,10 @@ fn route(
     limit: &RateLimit,
 ) -> (u16, &'static str, Vec<u8>) {
     match (method, path) {
-        ("GET", "/") | ("GET", "/index.html") => {
-            (200, "text/html", PAGE.as_bytes().to_vec())
-        }
+        ("GET", "/") | ("GET", "/index.html") => (200, "text/html", PAGE.as_bytes().to_vec()),
         ("GET", "/api/health") => (200, "text/plain", b"ok".to_vec()),
         ("GET", "/api/status") => {
-            let cfg = state.config.lock().expect("config poisoned");
+            let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
             let s = Status {
                 version: env!("CARGO_PKG_VERSION"),
                 alias: cfg.alias.clone(),
@@ -870,7 +890,7 @@ fn route(
                 current: state
                     .current
                     .lock()
-                    .expect("current poisoned")
+                    .unwrap_or_else(|e| e.into_inner())
                     .as_ref()
                     .and_then(|c| serde_json::to_value(c).ok()),
                 peers: state.visible_peers(),
@@ -893,17 +913,23 @@ fn route(
             let roots = state
                 .config
                 .lock()
-                .expect("config poisoned")
+                .unwrap_or_else(|e| e.into_inner())
                 .browse_roots
                 .clone();
             match list_dirs(&want, &roots) {
                 Ok(v) => json(&v),
-                Err(e) => json(&ErrorResp { error: e.to_string() }),
+                Err(e) => json(&ErrorResp {
+                    error: e.to_string(),
+                }),
             }
         }
         // 最近一次发送任务；没有任务时返回 null（不是空对象），页面据此隐藏进度区
         ("GET", "/api/send/status") => {
-            let job = state.send_job.lock().expect("send_job poisoned").clone();
+            let job = state
+                .send_job
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
             json(&job)
         }
         ("POST", "/api/send") => {
@@ -930,7 +956,9 @@ fn route(
                     let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
                     (cfg.browse_roots.clone(), cfg.identity_dir.clone())
                 };
-                let ident_canon = ident_dir.canonicalize().unwrap_or_else(|_| ident_dir.clone());
+                let ident_canon = ident_dir
+                    .canonicalize()
+                    .unwrap_or_else(|_| ident_dir.clone());
                 for p in &paths {
                     let canon = p.canonicalize().unwrap_or_else(|_| p.clone());
                     if canon.starts_with(&ident_canon) {
@@ -986,8 +1014,11 @@ fn route(
                 Err(e) => (
                     400,
                     "application/json",
-                    serde_json::to_vec(&OkErrorResp { ok: false, error: e.to_string() })
-                        .unwrap_or_else(|_| b"{\"ok\":false}".to_vec()),
+                    serde_json::to_vec(&OkErrorResp {
+                        ok: false,
+                        error: e.to_string(),
+                    })
+                    .unwrap_or_else(|_| b"{\"ok\":false}".to_vec()),
                 ),
             }
         }
@@ -998,7 +1029,7 @@ fn route(
                 return (429, "text/plain", b"too many requests".to_vec());
             }
             let (listen, alias) = {
-                let cfg = state.config.lock().expect("config poisoned");
+                let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
                 (cfg.listen.clone(), cfg.alias.clone())
             };
             let port = listen
@@ -1009,7 +1040,11 @@ fn route(
             let given = if method == "POST" {
                 serde_json::from_slice::<serde_json::Value>(body)
                     .ok()
-                    .and_then(|v| v.get("addr").and_then(|x| x.as_str()).map(|s| s.trim().to_string()))
+                    .and_then(|v| {
+                        v.get("addr")
+                            .and_then(|x| x.as_str())
+                            .map(|s| s.trim().to_string())
+                    })
                     .unwrap_or_default()
             } else {
                 query_value(query, "addr").trim().to_string()
@@ -1027,7 +1062,8 @@ fn route(
                 return json(&PairUnavailableResp {
                     ok: false,
                     active: false,
-                    reason: "无法自动判断本机局域网地址，请在上方手填（例如 192.168.1.23:28718）".to_string(),
+                    reason: "无法自动判断本机局域网地址，请在上方手填（例如 192.168.1.23:28718）"
+                        .to_string(),
                 });
             }
             let token = if method == "POST" {
@@ -1038,8 +1074,11 @@ fn route(
                         return (
                             500,
                             "application/json",
-                            serde_json::to_vec(&PairFailResp { ok: false, reason: e.to_string() })
-                                .unwrap_or_else(|_| b"{}".to_vec()),
+                            serde_json::to_vec(&PairFailResp {
+                                ok: false,
+                                reason: e.to_string(),
+                            })
+                            .unwrap_or_else(|_| b"{}".to_vec()),
                         );
                     }
                 }
@@ -1079,13 +1118,19 @@ fn route(
                             (
                                 500,
                                 "application/json",
-                                serde_json::to_vec(&PairFailResp { ok: false, reason: e.to_string() })
-                                    .unwrap_or_else(|_| b"{}".to_vec()),
+                                serde_json::to_vec(&PairFailResp {
+                                    ok: false,
+                                    reason: e.to_string(),
+                                })
+                                .unwrap_or_else(|_| b"{}".to_vec()),
                             )
                         }
                     }
                 }
-                None => json(&PairInactiveResp { ok: true, active: false }),
+                None => json(&PairInactiveResp {
+                    ok: true,
+                    active: false,
+                }),
             }
         }
         ("POST", "/api/pair/revoke") => {
@@ -1094,7 +1139,12 @@ fn route(
             json(&RevokeResp { ok: true, revoked })
         }
         ("GET", "/api/trust") => {
-            let mode = state.config.lock().expect("config poisoned").trust_mode.clone();
+            let mode = state
+                .config
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .trust_mode
+                .clone();
             // 读文件失败时不能把整页拖成 500：返回空表并留日志，用户至少还能看到模式
             let peers = match state.trust.list() {
                 Ok(p) => p,
@@ -1104,7 +1154,11 @@ fn route(
                 }
             };
             let pending = state.trust.pending().unwrap_or_default();
-            json(&TrustResp { mode, peers, pending })
+            json(&TrustResp {
+                mode,
+                peers,
+                pending,
+            })
         }
         ("POST", "/api/trust") => {
             if !limit.allow() {
@@ -1146,12 +1200,18 @@ fn route(
                 }
                 Err(e) => {
                     // 指纹格式错误、磁盘不可写都会走到这里，要把原因回给页面而不是只说失败
-                    state.log("warn", &format!("管理页信任操作失败 action={action} fp={short}: {e}"));
+                    state.log(
+                        "warn",
+                        &format!("管理页信任操作失败 action={action} fp={short}: {e}"),
+                    );
                     (
                         400,
                         "application/json",
-                        serde_json::to_vec(&OkErrorResp { ok: false, error: e.to_string() })
-                            .unwrap_or_else(|_| b"{\"ok\":false}".to_vec()),
+                        serde_json::to_vec(&OkErrorResp {
+                            ok: false,
+                            error: e.to_string(),
+                        })
+                        .unwrap_or_else(|_| b"{\"ok\":false}".to_vec()),
                     )
                 }
             }
@@ -1162,7 +1222,7 @@ fn route(
         }
         ("GET", "/api/settings") => {
             // 配对码属于敏感配置，管理页一律不返回
-            let cfg = state.config.lock().expect("config poisoned");
+            let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
             json(&SettingsResp {
                 alias: cfg.alias.clone(),
                 auto_accept: cfg.auto_accept,
@@ -1182,7 +1242,7 @@ fn route(
             };
             let mut mode_change: Option<(String, String)> = None;
             {
-                let mut cfg = state.config.lock().expect("config poisoned");
+                let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(a) = v.get("alias").and_then(|x| x.as_str()) {
                     cfg.alias = a.trim().chars().take(64).collect();
                 }
@@ -1204,7 +1264,10 @@ fn route(
             }
             if let Some((from, to)) = mode_change {
                 // open 等于临时放开落盘入口，必须留 warn 级日志，事后能查出谁在什么时候切的
-                state.log("warn", &format!("信任模式由 {from} 切到 {to}（管理页设置）"));
+                state.log(
+                    "warn",
+                    &format!("信任模式由 {from} 切到 {to}（管理页设置）"),
+                );
             }
             state.log("info", "管理页更新了设置");
             (200, "application/json", b"{\"ok\":true}".to_vec())
@@ -1416,7 +1479,10 @@ mod tests {
         );
         let (code, _, _) = call(&st, "POST", "/api/send", payload.as_bytes(), "fp", &lim);
         assert_eq!(code, 400);
-        assert!(st.send_job.lock().unwrap().is_none(), "被拒绝的请求不该留下任务");
+        assert!(
+            st.send_job.lock().unwrap().is_none(),
+            "被拒绝的请求不该留下任务"
+        );
     }
 
     /// 管理页浏览页必须能看见文件：目录与文件分开返回，隐藏文件不列，前端有文件按钮。
@@ -1434,11 +1500,23 @@ mod tests {
         assert_eq!(code, 200);
         let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert!(v["dirs"].is_array(), "目录列表必须是数组：{v}");
-        assert!(v["dirs"].as_array().unwrap().iter().any(|d| d.as_str().unwrap().ends_with("子目录")));
+        assert!(v["dirs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d.as_str().unwrap().ends_with("子目录")));
         assert!(v["files"].is_array(), "文件列表必须是数组：{v}");
         let files = v["files"].as_array().unwrap();
-        assert!(files.iter().any(|f| f.as_str().unwrap().ends_with("a.txt")), "文件应可见：{v}");
-        assert!(!files.iter().any(|f| f.as_str().unwrap().ends_with(".hidden.txt")), "隐藏文件不该列出：{v}");
+        assert!(
+            files.iter().any(|f| f.as_str().unwrap().ends_with("a.txt")),
+            "文件应可见：{v}"
+        );
+        assert!(
+            !files
+                .iter()
+                .any(|f| f.as_str().unwrap().ends_with(".hidden.txt")),
+            "隐藏文件不该列出：{v}"
+        );
         assert!(PAGE.contains("data-file"), "页面要渲染文件按钮");
     }
 
@@ -1519,8 +1597,14 @@ mod tests {
     fn setup_only_accepts_loopback_peer() {
         // 判定函数只认 127.0.0.1 / ::1，不把整个 127.0.0.0/8 或网卡地址算本机
         assert!(peer_is_local(SocketAddr::from(([127, 0, 0, 1], 53319))));
-        assert!(peer_is_local(SocketAddr::from((Ipv6Addr::LOCALHOST, 53319))));
-        assert!(!peer_is_local(SocketAddr::from(([192, 168, 95, 18], 53319))));
+        assert!(peer_is_local(SocketAddr::from((
+            Ipv6Addr::LOCALHOST,
+            53319
+        ))));
+        assert!(!peer_is_local(SocketAddr::from((
+            [192, 168, 95, 18],
+            53319
+        ))));
         assert!(!peer_is_local(SocketAddr::from(([127, 0, 0, 2], 53319))));
         assert!(!peer_is_local(SocketAddr::from(([8, 8, 8, 8], 53319))));
 
@@ -1577,6 +1661,3 @@ mod tests {
         assert!(!PAGE.contains("默认关闭）"), "严格配对模式不能写成默认关闭");
     }
 }
-
-
-

@@ -15,7 +15,7 @@ use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -75,9 +75,7 @@ pub fn version_reject_from_receiver(receiver: &str) -> String {
     } else {
         format!("v{}", receiver.trim())
     };
-    format!(
-        "接收端 {receiver} 与本机 v{PROTOCOL_VERSION} 不兼容，请把两端升级到同一版本"
-    )
+    format!("接收端 {receiver} 与本机 v{PROTOCOL_VERSION} 不兼容，请把两端升级到同一版本")
 }
 
 /// v0.16：接收端对外公布的可用落点。只给标识与人可读名字，绝不带真实路径——
@@ -168,7 +166,11 @@ fn resolve_destination(
                 let ids: Vec<&str> = destinations.iter().map(|d| d.id.as_str()).collect();
                 format!(
                     "unknown destination: {id}（可用：{}）",
-                    if ids.is_empty() { "无".to_string() } else { ids.join(", ") }
+                    if ids.is_empty() {
+                        "无".to_string()
+                    } else {
+                        ids.join(", ")
+                    }
                 )
             }),
     }
@@ -602,7 +604,13 @@ impl IncVerify {
         }
     }
 
-    fn feed(&mut self, files: &[crate::manifest::FileEntry], file_idx: usize, block_idx: u32, data: &[u8]) {
+    fn feed(
+        &mut self,
+        files: &[crate::manifest::FileEntry],
+        file_idx: usize,
+        block_idx: u32,
+        data: &[u8],
+    ) {
         if !self.enabled || self.failed.is_some() {
             return;
         }
@@ -610,11 +618,17 @@ impl IncVerify {
         match entry.block_hashes.get(block_idx as usize) {
             Some(want) if want.as_str() == crate::hash::hash_bytes(data).as_str() => {}
             Some(_) => {
-                self.failed = Some(format!("{}: block {block_idx} hash mismatch", entry.rel_path));
+                self.failed = Some(format!(
+                    "{}: block {block_idx} hash mismatch",
+                    entry.rel_path
+                ));
                 return;
             }
             None => {
-                self.failed = Some(format!("{}: block {block_idx} out of range", entry.rel_path));
+                self.failed = Some(format!(
+                    "{}: block {block_idx} out of range",
+                    entry.rel_path
+                ));
                 return;
             }
         }
@@ -710,7 +724,10 @@ fn plan_layout(
             .ok_or_else(|| io_err(format!("unknown rootId: {}", f.root_id)))?;
         let rel = sanitize_relative(&format!("{label}/{}", f.rel_path)).map_err(io_err)?;
         let final_path = ensure_within(dest, &rel).map_err(io_err)?;
-        part_paths.push(PathBuf::from(format!("{}.tcpart", final_path.to_string_lossy())));
+        part_paths.push(PathBuf::from(format!(
+            "{}.tcpart",
+            final_path.to_string_lossy()
+        )));
         final_paths.push(final_path);
     }
     // 同一场会话里两个文件映射到同一个最终路径（例如两个同名源根、或同时选了目录和它里面的文件），
@@ -1207,22 +1224,27 @@ pub fn run_sender_with_device_control_opts(
             dest_id: options.dest_id.clone(),
         },
     )?;
-    let (accepted_ids, streams): (HashSet<String>, u8) = match read_message::<_, Control>(&mut ctrl)? {
-        Control::ManifestAck {
-            accepted_file_ids,
-            streams,
-            ..
-        } => (accepted_file_ids.into_iter().collect(), streams),
-        Control::Busy { reason } => return Err(io_err(format!("receiver rejected manifest: {reason}"))),
-        other => return Err(io_err(format!("unexpected manifest reply: {other:?}"))),
-    };
+    let (accepted_ids, streams): (HashSet<String>, u8) =
+        match read_message::<_, Control>(&mut ctrl)? {
+            Control::ManifestAck {
+                accepted_file_ids,
+                streams,
+                ..
+            } => (accepted_file_ids.into_iter().collect(), streams),
+            Control::Busy { reason } => {
+                return Err(io_err(format!("receiver rejected manifest: {reason}")))
+            }
+            other => return Err(io_err(format!("unexpected manifest reply: {other:?}"))),
+        };
     // 增量同步：接收端在目标位置找到同一份内容的文件就不会请数据块，
     // 用「清单总数 - 接受数」还原被跳过的文件数，日志与历史里直接可见。
-    let files_skipped = manifest.total_files.saturating_sub(accepted_ids.len() as u64);
+    let files_skipped = manifest
+        .total_files
+        .saturating_sub(accepted_ids.len() as u64);
 
     let source_map = build_source_map(paths, &manifest)?;
     // v0.15：接收端在 MANIFEST_ACK 里给出并行流数；旧接收端不回这个字段（0）就是单流。
-    let streams = streams.max(1).min(MAX_STREAMS);
+    let streams = streams.clamp(1, MAX_STREAMS);
     // 每条数据连接先自报 txnId 与序号：并发接多台设备时靠 txnId 找回会话，
     // 序号只用于日志与排障（接收入口按到达顺序投递给会话）。
     let mut conns: Vec<BoxedStream> = Vec::with_capacity(streams as usize);
@@ -1269,9 +1291,9 @@ pub fn run_sender_with_device_control_opts(
         let mut workers = Vec::new();
         for mut conn in conns_iter {
             let sh = &shared;
-            workers.push(scope.spawn(move || {
-                serve_sender_stream(sh, &mut *conn, control, None, None)
-            }));
+            workers.push(
+                scope.spawn(move || serve_sender_stream(sh, &mut *conn, control, None, None)),
+            );
         }
         // 进度回调只在主线程这条流上用：把它从 Option 里取出来交给服务循环，
         // 避免在闭包里再借一层导致的寿命问题
@@ -1330,7 +1352,10 @@ pub fn run_sender_with_device_control_opts(
     // 数据阶段有效吞吐：用真正发出去的字节（bytes_sent）除以数据阶段墙钟，最贴近线速
     let sent_bytes = bytes_sent.load(Ordering::Relaxed);
     let avg_bps = if data_us > 0 {
-        sent_bytes.saturating_mul(1_000_000) / data_us
+        sent_bytes
+            .saturating_mul(1_000_000)
+            .checked_div(data_us)
+            .unwrap_or(0)
     } else {
         0
     };
@@ -1635,7 +1660,10 @@ pub fn list_destinations(
 }
 
 /// 用本机设备名查询（CLI 与 Android 共用的便捷入口）。
-pub fn list_destinations_for(opener: &dyn Opener, pair_code: Option<&str>) -> io::Result<Vec<DestEntry>> {
+pub fn list_destinations_for(
+    opener: &dyn Opener,
+    pair_code: Option<&str>,
+) -> io::Result<Vec<DestEntry>> {
     list_destinations(opener, pair_code, local_device())
 }
 
@@ -1920,7 +1948,7 @@ pub struct PathClaims {
 impl PathClaims {
     /// 全部成功才写入：任一路径被别的会话占着就整体失败，避免「占了一半再回滚」。
     pub fn try_claim(&self, txn_id: &str, paths: &[PathBuf]) -> Result<(), Vec<PathBuf>> {
-        let mut owners = self.owners.lock().expect("path claims poisoned");
+        let mut owners = self.owners.lock().unwrap_or_else(|e| e.into_inner());
         let conflicts: Vec<PathBuf> = paths
             .iter()
             .filter(|p| matches!(owners.get(*p), Some(owner) if owner != txn_id))
@@ -1936,13 +1964,13 @@ impl PathClaims {
     }
 
     pub fn release(&self, txn_id: &str) {
-        let mut owners = self.owners.lock().expect("path claims poisoned");
+        let mut owners = self.owners.lock().unwrap_or_else(|e| e.into_inner());
         owners.retain(|_, owner| owner != txn_id);
     }
 
     /// 当前被占用的落点数，供测试断言「会话结束后资源已释放」
     pub fn len(&self) -> usize {
-        self.owners.lock().expect("path claims poisoned").len()
+        self.owners.lock().unwrap_or_else(|e| e.into_inner()).len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -2040,7 +2068,11 @@ fn recv_stream(
             })
             .map_err(|e| io_err(format!("PACK_REQ 编码失败: {e}")))?;
             let t_req = Instant::now();
-            write_frame(stream, &FrameHeader::new(FrameType::PackReq, 0, 0), &payload)?;
+            write_frame(
+                stream,
+                &FrameHeader::new(FrameType::PackReq, 0, 0),
+                &payload,
+            )?;
             st.req_us += t_req.elapsed().as_micros() as u64;
             for (file_idx, block_idx) in chunk {
                 let t_wait = Instant::now();
@@ -2212,7 +2244,12 @@ fn handle_session(
             // 先回一句可读原因再断开：不回的话发送端只看到 EOF，
             // 会被当成网络抖动去退避重试——这明明是「重试多少次都没用」的错误
             let reason = "pair code mismatch";
-            let _ = write_message(ctrl, &Control::Busy { reason: reason.into() });
+            let _ = write_message(
+                ctrl,
+                &Control::Busy {
+                    reason: reason.into(),
+                },
+            );
             return Err(io_err(reason));
         }
     }
@@ -2267,14 +2304,24 @@ fn handle_session(
     };
     // 清单上界校验：任何落盘/分配之前先拒掉明显不合理的 size/块数，防 OOM DoS
     if let Err(reason) = manifest.validate_bounds() {
-        let _ = write_message(ctrl, &Control::Busy { reason: reason.clone() });
+        let _ = write_message(
+            ctrl,
+            &Control::Busy {
+                reason: reason.clone(),
+            },
+        );
         return Err(io_err(reason));
     }
     // v0.16：落点只在接收端配置里映射，未知标识在回 ACK 之前就拒绝
     let dest = match resolve_destination(destinations, dest_id.as_deref(), dest) {
         Ok(p) => p,
         Err(reason) => {
-            write_message(ctrl, &Control::Busy { reason: reason.clone() })?;
+            write_message(
+                ctrl,
+                &Control::Busy {
+                    reason: reason.clone(),
+                },
+            )?;
             return Err(io_err(reason));
         }
     };
@@ -2319,7 +2366,12 @@ fn handle_session(
                 .collect::<Vec<_>>()
                 .join(", ")
         );
-        write_message(ctrl, &Control::Busy { reason: reason.clone() })?;
+        write_message(
+            ctrl,
+            &Control::Busy {
+                reason: reason.clone(),
+            },
+        )?;
         return Err(io_err(reason));
     }
 
@@ -2358,7 +2410,8 @@ fn handle_session(
 
     // v0.15：每个文件一把锁。多流同时拉同一个大文件的不同块时，
     // 同文件的写盘与位图追加必须串行，不同文件之间互不阻塞。
-    let prepared = (|| -> io::Result<(HashMap<usize, Arc<Mutex<PartFile>>>, Vec<(u64, u32)>, u64)> {
+    type PreparedParts = (HashMap<usize, Arc<Mutex<PartFile>>>, Vec<(u64, u32)>, u64);
+    let prepared = (|| -> io::Result<PreparedParts> {
         let mut parts: HashMap<usize, Arc<Mutex<PartFile>>> = HashMap::new();
         let mut requests: Vec<(u64, u32)> = Vec::new();
         let mut resumed_blocks = 0u64;
@@ -2538,7 +2591,10 @@ fn handle_session(
     // v1.1.0：墙钟均速只算真正传输的字节（总量减增量跳过），wall_us 为 0 时记 0 防除零。
     let transferred_bytes = manifest.total_bytes.saturating_sub(skipped_bytes);
     let avg_bps = if wall_us > 0 {
-        transferred_bytes.saturating_mul(1_000_000) / wall_us
+        transferred_bytes
+            .saturating_mul(1_000_000)
+            .checked_div(wall_us)
+            .unwrap_or(0)
     } else {
         0
     };
@@ -2582,8 +2638,8 @@ fn handle_session(
     let t_verify = std::time::Instant::now();
     // 增量校验已经把每个块的哈希和每个文件的根哈希都核对过了，这里只需要确认块确实收齐，
     // 再省掉一遍全量读盘；任何一项不满足（续传、块缺失、哈希不符）都退回原路径重算，绝不跳过校验。
-    let inc_ok = inc.finish(&manifest.files).is_none()
-        && parts.values().all(|p| lock_part(p).complete());
+    let inc_ok =
+        inc.finish(&manifest.files).is_none() && parts.values().all(|p| lock_part(p).complete());
     for (i, f) in manifest.files.iter().enumerate() {
         // 增量跳过的文件没有 .tcpart：它们的内容在 ACK 之前就已核对过，
         // 这里只需要处理真正收过数据的文件
@@ -2767,7 +2823,7 @@ impl ReceiverHub {
 
     /// 当前活跃会话数，供测试与诊断确认会话结束后名额已归还
     pub fn active(&self) -> usize {
-        self.pending.lock().expect("hub pending poisoned").len()
+        self.pending.lock().unwrap_or_else(|e| e.into_inner()).len()
     }
 
     /// 当前被占用的落点数
@@ -2780,7 +2836,10 @@ impl ReceiverHub {
     /// 防未鉴权资源耗尽：① 活跃连接数上限（超限直接丢弃，不建线程）；
     /// ② 首包读取限时（TLS 握手在首次 read 完成，沉默连接不会永久占线程）；
     /// ③ 线程体 catch_unwind，panic 不会让进程 abort，也不会泄漏名额/落点。
-    pub fn serve(self: &Arc<Self>, on_report: Arc<dyn Fn(HubReport) + Send + Sync>) -> io::Result<()> {
+    pub fn serve(
+        self: &Arc<Self>,
+        on_report: Arc<dyn Fn(HubReport) + Send + Sync>,
+    ) -> io::Result<()> {
         const MAX_CONN: usize = 64;
         let active = Arc::new(AtomicUsize::new(0));
         loop {
@@ -2815,7 +2874,7 @@ impl ReceiverHub {
 
     /// 登记会话并预留名额；超限或 txnId 重复都明确拒绝，而不是排队挂住。
     fn register(&self, txn_id: &str) -> Result<mpsc::Receiver<BoxedStream>, String> {
-        let mut pending = self.pending.lock().expect("hub pending poisoned");
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         if pending.contains_key(txn_id) {
             return Err(format!("duplicate txnId: {txn_id}"));
         }
@@ -2859,7 +2918,7 @@ impl ReceiverHub {
         let sender = self
             .pending
             .lock()
-            .expect("hub pending poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .get(&txn_id)
             .cloned();
         let Some(sender) = sender else {
@@ -2995,7 +3054,9 @@ mod tests {
 
         let targets = prewarm_targets(std::slice::from_ref(&root));
         assert_eq!(targets.len(), 2, "应取 2 个普通文件、跳过半成品");
-        assert!(targets.iter().all(|p| !p.to_string_lossy().ends_with(".tcpart")));
+        assert!(targets
+            .iter()
+            .all(|p| !p.to_string_lossy().ends_with(".tcpart")));
 
         let single = prewarm_targets(&[root.join("a.txt")]);
         assert_eq!(single.len(), 1, "单文件源也应预热");
@@ -3007,9 +3068,21 @@ mod tests {
     fn effective_streams_needs_capability_and_work() {
         let caps = vec!["pack".to_string(), "streams".to_string()];
         assert_eq!(effective_streams(4, &caps, 100, None), 4);
-        assert_eq!(effective_streams(4, &caps, 7, None), 1, "块太少不值得开多流");
-        assert_eq!(effective_streams(4, &[], 100, None), 1, "对端没声明必须单流");
-        assert_eq!(effective_streams(4, &caps, 100, Some(1)), 1, "模拟中断必须单流");
+        assert_eq!(
+            effective_streams(4, &caps, 7, None),
+            1,
+            "块太少不值得开多流"
+        );
+        assert_eq!(
+            effective_streams(4, &[], 100, None),
+            1,
+            "对端没声明必须单流"
+        );
+        assert_eq!(
+            effective_streams(4, &caps, 100, Some(1)),
+            1,
+            "模拟中断必须单流"
+        );
         assert_eq!(effective_streams(99, &caps, 100, None), MAX_STREAMS);
     }
 
@@ -3058,7 +3131,13 @@ mod tests {
         );
 
         // 时间变了就不再命中，必须重算；此时内容已不同，结果应为不一致
-        assert!(!same_as_manifest(Some(&cache), &file, &entry, 11, mtime + 1));
+        assert!(!same_as_manifest(
+            Some(&cache),
+            &file,
+            &entry,
+            11,
+            mtime + 1
+        ));
     }
 
     /// 小文件多时必须封顶：旧实现只插不删，句柄数会跟着文件数一路涨到 FD 上限。

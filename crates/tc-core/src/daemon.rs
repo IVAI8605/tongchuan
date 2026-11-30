@@ -175,7 +175,10 @@ impl Config {
     /// 落点必须在白名单内；这是 NAS 上防止「变成任意写盘入口」的关键一道闸。
     pub fn validate(&self) -> io::Result<()> {
         if self.allow.is_empty() {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "allow list is empty"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "allow list is empty",
+            ));
         }
         // 明显写错的数值在启动时就拦下，给一句能照着改的话，
         // 而不是让 daemon 带着 max_sessions=0（所有接入都判忙）跑起来让人摸不着头脑。
@@ -199,7 +202,10 @@ impl Config {
         if !allowed {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                format!("destination {} is outside the allow list", self.destination.display()),
+                format!(
+                    "destination {} is outside the allow list",
+                    self.destination.display()
+                ),
             ));
         }
         // v0.16：每个可选落点也必须在白名单内，id 不能为空或重复——
@@ -227,7 +233,10 @@ impl Config {
             if !ok {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
-                    format!("destination {id} 的 path {} 不在 allow 内", d.path.display()),
+                    format!(
+                        "destination {id} 的 path {} 不在 allow 内",
+                        d.path.display()
+                    ),
                 ));
             }
         }
@@ -240,7 +249,9 @@ fn normalize(p: &Path) -> PathBuf {
     let abs = if p.is_absolute() {
         p.to_path_buf()
     } else {
-        std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")).join(p)
+        std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join(p)
     };
     let mut out = PathBuf::new();
     for c in abs.components() {
@@ -414,7 +425,7 @@ impl DaemonState {
         }
         let ts = now_secs();
         {
-            let mut lines = self.log_lines.lock().expect("log_lines poisoned");
+            let mut lines = self.log_lines.lock().unwrap_or_else(|e| e.into_inner());
             lines.push((ts, level.into(), msg.into()));
             // 内存里只保留窗口内的行，磁盘上的旧行不删
             let cutoff = ts - LOG_WINDOW_SECS;
@@ -447,7 +458,9 @@ impl DaemonState {
         let mut target = self.log_path.with_file_name(format!("daemon_{stamp}.log"));
         let mut n = 2;
         while target.exists() {
-            target = self.log_path.with_file_name(format!("daemon_{stamp}-{n}.log"));
+            target = self
+                .log_path
+                .with_file_name(format!("daemon_{stamp}-{n}.log"));
             n += 1;
         }
         // 改名失败（占用/权限）就不硬来：宁可继续写大文件，也不能把日志写丢
@@ -520,7 +533,7 @@ impl DaemonState {
         }
         self.history
             .lock()
-            .expect("history poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .iter()
             .filter(|e| e.ts >= cutoff)
             .cloned()
@@ -528,7 +541,7 @@ impl DaemonState {
     }
 
     pub fn upsert_peer(&self, peer: PeerInfo) {
-        let mut peers = self.peers.lock().expect("peers poisoned");
+        let mut peers = self.peers.lock().unwrap_or_else(|e| e.into_inner());
         // v0.13.5：同一指纹视为同一台设备。多网卡或开 VPN 时同一设备会从不同地址出现，
         // 只按地址去重会在列表里堆出好几条同名设备；这里连它的旧地址一起替换。
         peers.retain(|p| p.fingerprint != peer.fingerprint && p.addr != peer.addr);
@@ -549,7 +562,7 @@ impl DaemonState {
         let cutoff = crate::queue::now_secs() - 120;
         self.peers
             .lock()
-            .expect("peers poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .iter()
             .filter(|p| {
                 p.last_seen >= cutoff
@@ -638,11 +651,17 @@ mod tests {
         assert!(c.validate().is_ok(), "默认配置应通过校验");
 
         c.max_sessions = 0;
-        assert_eq!(c.validate().unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(
+            c.validate().unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
 
         let mut c = Config::default();
         c.streams = 0;
-        assert_eq!(c.validate().unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(
+            c.validate().unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
     }
 
     #[test]
@@ -668,7 +687,10 @@ mod tests {
         let text = fs::read_to_string(&st.log_path).unwrap();
         assert!(!text.contains("这条不该出现"));
         assert!(text.contains("这条要出现"));
-        assert!(st.recent_logs().iter().all(|(_, _, m)| !m.contains("这条不该出现")));
+        assert!(st
+            .recent_logs()
+            .iter()
+            .all(|(_, _, m)| !m.contains("这条不该出现")));
     }
 
     /// 调试开关的「开」：切到 debug 后 debug 行照常落盘。
@@ -689,7 +711,9 @@ mod tests {
         assert!(text.contains("log_level=trace 非法"));
         assert_eq!(st.log_level(), "info");
         st.log("info", "信息仍记录");
-        assert!(fs::read_to_string(&st.log_path).unwrap().contains("信息仍记录"));
+        assert!(fs::read_to_string(&st.log_path)
+            .unwrap()
+            .contains("信息仍记录"));
     }
 
     /// 崩溃留痕：能拿到最后 N 行；文件不存在时也不能 panic。
@@ -715,9 +739,7 @@ mod tests {
         st.log("info", "崩溃前的最后一条");
         let prev = std::panic::take_hook();
         install_panic_hook(Arc::clone(&st));
-        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            panic!("验证崩溃留痕")
-        }));
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| panic!("验证崩溃留痕")));
         std::panic::set_hook(prev);
         assert!(r.is_err());
 
@@ -733,7 +755,10 @@ mod tests {
     fn log_rotates_when_size_limit_exceeded() {
         let st = test_state_with("tc-rotate", "info", 512);
         for i in 0..40 {
-            st.log("info", &format!("轮转测试第 {i} 行：为尽快越过 512 字节上限，这行写长一点"));
+            st.log(
+                "info",
+                &format!("轮转测试第 {i} 行：为尽快越过 512 字节上限，这行写长一点"),
+            );
         }
         let dir = st.log_path.parent().unwrap();
         let names: Vec<String> = fs::read_dir(dir)
@@ -743,16 +768,29 @@ mod tests {
             .filter(|n| n.starts_with("daemon_"))
             .collect();
         assert!(!names.is_empty(), "越过上限后应出现归档文件");
-        assert!(names.iter().all(|n| n.ends_with(".log")), "归档应为 .log：{names:?}");
+        assert!(
+            names.iter().all(|n| n.ends_with(".log")),
+            "归档应为 .log：{names:?}"
+        );
         // 归档名形如 daemon_20261113-1953.log
-        let core = names[0].trim_start_matches("daemon_").trim_end_matches(".log");
-        assert!(core.chars().take(8).all(|c| c.is_ascii_digit()), "日期段应为 8 位数字：{core}");
+        let core = names[0]
+            .trim_start_matches("daemon_")
+            .trim_end_matches(".log");
+        assert!(
+            core.chars().take(8).all(|c| c.is_ascii_digit()),
+            "日期段应为 8 位数字：{core}"
+        );
         assert_eq!(core.chars().nth(8), Some('-'));
 
         let current = fs::metadata(&st.log_path).unwrap().len();
-        assert!(current <= 1024, "轮转后当前文件应远小于上限，实际 {current} 字节");
         assert!(
-            fs::read_to_string(&st.log_path).unwrap().contains("日志轮转：上一份归档为"),
+            current <= 1024,
+            "轮转后当前文件应远小于上限，实际 {current} 字节"
+        );
+        assert!(
+            fs::read_to_string(&st.log_path)
+                .unwrap()
+                .contains("日志轮转：上一份归档为"),
             "新文件首行应说明归档去向"
         );
     }

@@ -75,11 +75,7 @@ pub fn run(opts: &DiagOptions) -> io::Result<PathBuf> {
                 }
             ));
             report.push_str(&format!("落点目录：{}\n", cfg.destination.display()));
-            let allow: Vec<String> = cfg
-                .allow
-                .iter()
-                .map(|p| p.display().to_string())
-                .collect();
+            let allow: Vec<String> = cfg.allow.iter().map(|p| p.display().to_string()).collect();
             report.push_str(&format!("接收白名单：{}\n", allow.join("；")));
             report.push_str(&format!("日志目录：{}\n", cfg.log_dir.display()));
             report.push_str(&format!(
@@ -87,10 +83,7 @@ pub fn run(opts: &DiagOptions) -> io::Result<PathBuf> {
                 cfg.log_level, cfg.log_max_bytes
             ));
             report.push_str(&format!("并发会话上限：{}\n", cfg.max_sessions));
-            report.push_str(&format!(
-                "并行数据流：{}（1 = 关闭）\n",
-                cfg.streams.max(1)
-            ));
+            report.push_str(&format!("并行数据流：{}（1 = 关闭）\n", cfg.streams.max(1)));
             report.push_str(&format!(
                 "可选接收位置：{} 个{}\n",
                 cfg.destinations.len(),
@@ -200,11 +193,11 @@ fn redact_history(text: &str) -> String {
         let fixed = match serde_json::from_str::<serde_json::Value>(line) {
             Ok(mut v) => {
                 if let Some(obj) = v.as_object_mut() {
-                    if let Some(fp) = obj.get_mut("peerFp").and_then(|x| x.as_str().map(String::from)) {
-                        obj.insert(
-                            "peerFp".into(),
-                            serde_json::Value::String(short_fp(&fp)),
-                        );
+                    if let Some(fp) = obj
+                        .get_mut("peerFp")
+                        .and_then(|x| x.as_str().map(String::from))
+                    {
+                        obj.insert("peerFp".into(), serde_json::Value::String(short_fp(&fp)));
                     }
                 }
                 serde_json::to_string(&v).unwrap_or_else(|_| line.to_string())
@@ -297,7 +290,10 @@ mod tests {
         assert!(!all.contains("SECRET-TOKEN"), "管理令牌不能落进导出物");
         assert!(!all.contains(&full_fp), "指纹不能按原文导出");
         assert!(all.contains("aaaaaaaa…"), "指纹应保留前 8 位供对账");
-        assert!(all.contains("配对码：已配置"), "要能看出配对码配过，但不能看到值");
+        assert!(
+            all.contains("配对码：已配置"),
+            "要能看出配对码配过，但不能看到值"
+        );
     }
 
     fn walk(dir: &Path) -> String {

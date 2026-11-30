@@ -68,7 +68,11 @@ fn start_hub(root: &Path) -> (Arc<ReceiverHub>, String, PathBuf, PathBuf) {
     (hub, addr, dest_a, dest_b)
 }
 
-fn send_with_dest(addr: &str, src: &Path, dest_id: Option<&str>) -> std::io::Result<tc_core::SendReport> {
+fn send_with_dest(
+    addr: &str,
+    src: &Path,
+    dest_id: Option<&str>,
+) -> std::io::Result<tc_core::SendReport> {
     run_sender_with_opts(
         &PlainOpener { addr: addr.into() },
         &[src.to_path_buf()],
@@ -138,12 +142,7 @@ fn unknown_destination_is_rejected_before_transfer() {
 fn list_destinations_matches_config() {
     let root = test_dir("list");
     let (_hub, addr, _a, _b) = start_hub(&root);
-    let list = list_destinations(
-        &PlainOpener { addr: addr },
-        None,
-        local_device(),
-    )
-    .unwrap();
+    let list = list_destinations(&PlainOpener { addr: addr }, None, local_device()).unwrap();
     let pairs: Vec<(String, String)> = list.into_iter().map(|d| (d.id, d.name)).collect();
     assert_eq!(
         pairs,

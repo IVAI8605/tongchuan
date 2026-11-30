@@ -147,7 +147,11 @@ fn trust_cmd(args: &[String]) -> io::Result<()> {
     let pos = trust_positionals(args);
     let action = pos.first().map(String::as_str).unwrap_or("list");
     // 指纹支持位置参数（tc trust approve FP）与 --fp 两种写法，脚本与手敲都顺手
-    let fp = pos.get(1).cloned().or_else(|| opt(args, "--fp")).unwrap_or_default();
+    let fp = pos
+        .get(1)
+        .cloned()
+        .or_else(|| opt(args, "--fp"))
+        .unwrap_or_default();
 
     match action {
         "list" => {
@@ -166,7 +170,11 @@ fn trust_cmd(args: &[String]) -> io::Result<()> {
                 );
             }
             for p in peers {
-                let alias = if p.alias.is_empty() { "-" } else { p.alias.as_str() };
+                let alias = if p.alias.is_empty() {
+                    "-"
+                } else {
+                    p.alias.as_str()
+                };
                 if json_mode(args) {
                     emit_json(
                         Event::new("TRUST_PEER")
@@ -204,11 +212,23 @@ fn trust_cmd(args: &[String]) -> io::Result<()> {
                         "TRUST fp={} alias={} by={} first={} last_seen={} name={} platform={}",
                         p.fp,
                         alias,
-                        if p.added_by.is_empty() { "-" } else { p.added_by.as_str() },
+                        if p.added_by.is_empty() {
+                            "-"
+                        } else {
+                            p.added_by.as_str()
+                        },
                         p.first_seen,
                         p.last_ts,
-                        if p.name.is_empty() { "-" } else { p.name.as_str() },
-                        if p.platform.is_empty() { "-" } else { p.platform.as_str() }
+                        if p.name.is_empty() {
+                            "-"
+                        } else {
+                            p.name.as_str()
+                        },
+                        if p.platform.is_empty() {
+                            "-"
+                        } else {
+                            p.platform.as_str()
+                        }
                     );
                 }
             }
@@ -259,10 +279,22 @@ fn trust_cmd(args: &[String]) -> io::Result<()> {
                     println!(
                         "PENDING fp={} name={} platform={} ts={} reason={}",
                         e.fp,
-                        if e.name.is_empty() { "-" } else { e.name.as_str() },
-                        if e.platform.is_empty() { "-" } else { e.platform.as_str() },
+                        if e.name.is_empty() {
+                            "-"
+                        } else {
+                            e.name.as_str()
+                        },
+                        if e.platform.is_empty() {
+                            "-"
+                        } else {
+                            e.platform.as_str()
+                        },
                         e.ts,
-                        if e.note.is_empty() { "-" } else { e.note.as_str() }
+                        if e.note.is_empty() {
+                            "-"
+                        } else {
+                            e.note.as_str()
+                        }
                     );
                 }
             }
@@ -298,8 +330,16 @@ fn trust_cmd(args: &[String]) -> io::Result<()> {
                 println!(
                     "TRUST approve ok=true fp={} alias={} by={} dir={}",
                     p.fp,
-                    if p.alias.is_empty() { "-" } else { p.alias.as_str() },
-                    if p.added_by.is_empty() { "manual" } else { p.added_by.as_str() },
+                    if p.alias.is_empty() {
+                        "-"
+                    } else {
+                        p.alias.as_str()
+                    },
+                    if p.added_by.is_empty() {
+                        "manual"
+                    } else {
+                        p.added_by.as_str()
+                    },
                     dir.display()
                 );
             }
@@ -449,7 +489,9 @@ fn probe_peer_for(to: &str) -> PeerProbe {
     let matched = exact
         .or_else(|| {
             if port_of(to) == discover::DISCOVERY_PORT {
-                peers.iter().find(|p| endpoint_host(&p.addr) == endpoint_host(to))
+                peers
+                    .iter()
+                    .find(|p| endpoint_host(&p.addr) == endpoint_host(to))
             } else {
                 None
             }
@@ -703,8 +745,9 @@ fn send_attempt(
         force,
         dest_id: dest_id.map(str::to_string),
     };
-    let result = make_opener(to, peer_fp, identity)
-        .and_then(|opener| tc_core::run_sender_with_opts(opener.as_ref(), paths, pair_code, options));
+    let result = make_opener(to, peer_fp, identity).and_then(|opener| {
+        tc_core::run_sender_with_opts(opener.as_ref(), paths, pair_code, options)
+    });
     match &result {
         Ok(r) => record_send(
             history_dir,
@@ -780,7 +823,11 @@ fn send_with_retry(
     dest_id: Option<&str>,
     args: &[String],
 ) -> io::Result<tc_core::SendReport> {
-    let delays = if retry { tc_core::retry::delays() } else { Vec::new() };
+    let delays = if retry {
+        tc_core::retry::delays()
+    } else {
+        Vec::new()
+    };
     let mut chain = retry_of.map(str::to_string);
     let mut attempt = 0usize;
     loop {
@@ -852,7 +899,6 @@ fn send_with_retry(
     }
 }
 
-
 fn run(args: &[String]) -> Result<(), cli::error::CliError> {
     // 参数校验在业务分发前：拒绝未知命令/选项与非法数值（exit 2）。
     let command = cli::spec::validate(args)?;
@@ -881,8 +927,10 @@ fn run(args: &[String]) -> Result<(), cli::error::CliError> {
         "version" => {
             if json_mode(args) {
                 emit(
-                    cli::output::Event::new("VERSION")
-                        .field("version", cli::output::FieldValue::Text(env!("CARGO_PKG_VERSION").into())),
+                    cli::output::Event::new("VERSION").field(
+                        "version",
+                        cli::output::FieldValue::Text(env!("CARGO_PKG_VERSION").into()),
+                    ),
                     args,
                 );
             } else {
@@ -923,7 +971,9 @@ fn run(args: &[String]) -> Result<(), cli::error::CliError> {
                     Some((fp, name)) => {
                         // 明确告诉用户用的是哪个指纹，避免「悄悄换了连接方式」的观感
                         let short: String = fp.chars().take(16).collect();
-                        eprintln!("提示: 未给 --peer-fp，改用发现到的「{name}」指纹 {short}… 走 TLS");
+                        eprintln!(
+                            "提示: 未给 --peer-fp，改用发现到的「{name}」指纹 {short}… 走 TLS"
+                        );
                         Some(fp)
                     }
                     None => None,
@@ -957,9 +1007,10 @@ fn run(args: &[String]) -> Result<(), cli::error::CliError> {
                     // verdict 不是 OK 表示接收端校验失败/中断，文件没真正送达；
                     // 不能静默 exit 0（AI 与脚本靠退出码判成败）。交给上层按运行错误返回非 0。
                     if r.verdict != "OK" {
-                        return Err(cli::error::CliError::Io(io::Error::other(
-                            format!("发送未完成：verdict={}", r.verdict),
-                        )));
+                        return Err(cli::error::CliError::Io(io::Error::other(format!(
+                            "发送未完成：verdict={}",
+                            r.verdict
+                        ))));
                     }
                 }
                 Err(e) => {
@@ -1024,16 +1075,10 @@ fn run(args: &[String]) -> Result<(), cli::error::CliError> {
             } else {
                 None
             };
-            let opener = make_opener(
-                &to,
-                peer_fp.as_deref(),
-                ident.as_ref().map(|(_, id)| id),
-            )?;
+            let opener = make_opener(&to, peer_fp.as_deref(), ident.as_ref().map(|(_, id)| id))?;
             let list = tc_core::list_destinations_for(opener.as_ref(), pair_code.as_deref())?;
             if json_mode(args) {
-                emit_json(
-                    Event::new("DESTS").field("count", FieldValue::Num(list.len() as u64)),
-                );
+                emit_json(Event::new("DESTS").field("count", FieldValue::Num(list.len() as u64)));
                 for d in &list {
                     emit_json(
                         Event::new("DEST")
@@ -1220,9 +1265,10 @@ fn run(args: &[String]) -> Result<(), cli::error::CliError> {
             )?;
             print_send(&r, args);
             if r.verdict != "OK" {
-                return Err(cli::error::CliError::Io(io::Error::other(
-                    format!("重发未完成：verdict={}", r.verdict),
-                )));
+                return Err(cli::error::CliError::Io(io::Error::other(format!(
+                    "重发未完成：verdict={}",
+                    r.verdict
+                ))));
             }
             Ok(())
         }
@@ -1275,16 +1321,9 @@ fn run(args: &[String]) -> Result<(), cli::error::CliError> {
                         &opt(args, "--trust-mode").unwrap_or_else(|| "closed".into()),
                     );
                     // 非法取值会被 parse 归到 closed，这里打印实际生效值，避免用户以为 open 生效了
-                    eprintln!(
-                        "TRUST mode={} dir={}",
-                        mode.as_str(),
-                        dir.display()
-                    );
-                    let gate = TrustGate::new(
-                        Arc::new(TrustStore::new(&dir)),
-                        mode,
-                        pair_code.clone(),
-                    );
+                    eprintln!("TRUST mode={} dir={}", mode.as_str(), dir.display());
+                    let gate =
+                        TrustGate::new(Arc::new(TrustStore::new(&dir)), mode, pair_code.clone());
                     run_receiver_with_gate_streams(
                         &acc,
                         Path::new(&dest),
@@ -1311,12 +1350,10 @@ fn run(args: &[String]) -> Result<(), cli::error::CliError> {
             print_recv(&r, args);
             // 一次 recv 没传完（中途断线）或校验没过，都不算成功；退出码要能让脚本判断需续传。
             if r.interrupted || !r.verified {
-                return Err(cli::error::CliError::Io(io::Error::other(
-                    format!(
-                        "接收未完成：interrupted={} verified={}",
-                        r.interrupted, r.verified
-                    ),
-                )));
+                return Err(cli::error::CliError::Io(io::Error::other(format!(
+                    "接收未完成：interrupted={} verified={}",
+                    r.interrupted, r.verified
+                ))));
             }
             Ok(())
         }
@@ -1331,7 +1368,10 @@ fn run(args: &[String]) -> Result<(), cli::error::CliError> {
             // 取值不会静默回落——写错时留一条 warn，否则用户会以为 debug 已经开了。
             if let Ok(v) = env::var("TC_LOG_LEVEL") {
                 if state.set_log_level(&v) {
-                    state.log("info", &format!("日志级别由 TC_LOG_LEVEL={} 覆盖", v.trim()));
+                    state.log(
+                        "info",
+                        &format!("日志级别由 TC_LOG_LEVEL={} 覆盖", v.trim()),
+                    );
                 } else {
                     state.log(
                         "warn",
@@ -1392,32 +1432,33 @@ fn run(args: &[String]) -> Result<(), cli::error::CliError> {
                     loop {
                         // v0.13.1：收到即写进设备列表。旧实现要等 30 秒窗口结束才批量更新，
                         // 管理页打开时常常是空的，看起来像「发现不到设备」。
-                        let r = discover::listen_each(Duration::from_secs(30), &self_fp, |p, from| {
-                            // 只记设备名与地址；指纹属设备唯一标识，按规范 #14 不落原文
-                            st.log("debug", &format!("发现设备 {} @ {}", p.name, p.addr));
-                            st.upsert_peer(PeerInfo {
-                                addr: p.addr.clone(),
-                                name: p.name.clone(),
-                                fingerprint: p.fingerprint.clone(),
-                                last_seen: queue::now_secs(),
+                        let r =
+                            discover::listen_each(Duration::from_secs(30), &self_fp, |p, from| {
+                                // 只记设备名与地址；指纹属设备唯一标识，按规范 #14 不落原文
+                                st.log("debug", &format!("发现设备 {} @ {}", p.name, p.addr));
+                                st.upsert_peer(PeerInfo {
+                                    addr: p.addr.clone(),
+                                    name: p.name.clone(),
+                                    fingerprint: p.fingerprint.clone(),
+                                    last_seen: queue::now_secs(),
+                                });
+                                // v0.13.3：单播回执。广播能到我，说明这一跳可达；
+                                // 我的广播未必能到它（多网卡/VPN 时只从默认路由出去）。
+                                // 只对「广播」回执，对「回执」不再回，避免两台设备互相乒乓。
+                                if p.reply {
+                                    return;
+                                }
+                                let key = from.ip().to_string();
+                                let now = std::time::Instant::now();
+                                let due = replied
+                                    .get(&key)
+                                    .map(|t| now.duration_since(*t).as_secs() >= 2)
+                                    .unwrap_or(true);
+                                if due {
+                                    replied.insert(key, now);
+                                    discover::reply_to(from, &ann_reply);
+                                }
                             });
-                            // v0.13.3：单播回执。广播能到我，说明这一跳可达；
-                            // 我的广播未必能到它（多网卡/VPN 时只从默认路由出去）。
-                            // 只对「广播」回执，对「回执」不再回，避免两台设备互相乒乓。
-                            if p.reply {
-                                return;
-                            }
-                            let key = from.ip().to_string();
-                            let now = std::time::Instant::now();
-                            let due = replied
-                                .get(&key)
-                                .map(|t| now.duration_since(*t).as_secs() >= 2)
-                                .unwrap_or(true);
-                            if due {
-                                replied.insert(key, now);
-                                discover::reply_to(from, &ann_reply);
-                            }
-                        });
                         if let Err(e) = r {
                             // 端口被占用这类错误会立即返回；不睡就变成每秒上万条 warn 的死循环。
                             // 2026-11-13 实测：同端口再起一个实例时，3 秒写出 1700+ 份轮转日志。
@@ -1470,13 +1511,9 @@ fn run(args: &[String]) -> Result<(), cli::error::CliError> {
                 );
             }
             let gate = Arc::new(
-                TrustGate::new(
-                    Arc::clone(&state.trust),
-                    trust_mode,
-                    cfg.pair_code.clone(),
-                )
-                // v0.20：管理页生成的二维码令牌与门禁共用同一份，作废后立刻失效
-                .with_pair_tokens(Arc::clone(&state.pair)),
+                TrustGate::new(Arc::clone(&state.trust), trust_mode, cfg.pair_code.clone())
+                    // v0.20：管理页生成的二维码令牌与门禁共用同一份，作废后立刻失效
+                    .with_pair_tokens(Arc::clone(&state.pair)),
             );
             let listener = TcpListener::bind(&cfg.listen)?;
             // 只输出公开标识：不含管理口令、配对码、私钥
@@ -1484,14 +1521,20 @@ fn run(args: &[String]) -> Result<(), cli::error::CliError> {
                 emit_json(
                     Event::new("DAEMON")
                         .field("status", FieldValue::Text("started".into()))
-                        .field("version", FieldValue::Text(env!("CARGO_PKG_VERSION").into()))
+                        .field(
+                            "version",
+                            FieldValue::Text(env!("CARGO_PKG_VERSION").into()),
+                        )
                         .field("listen", FieldValue::Text(cfg.listen.clone()))
                         .field("fingerprint", FieldValue::Text(fp.clone()))
                         .field(
                             "destination",
                             FieldValue::Text(cfg.destination.display().to_string()),
                         )
-                        .field("trust_mode", FieldValue::Text(trust_mode.as_str().to_string())),
+                        .field(
+                            "trust_mode",
+                            FieldValue::Text(trust_mode.as_str().to_string()),
+                        ),
                 );
             }
             let acc = TlsAccepter {
@@ -1516,7 +1559,10 @@ fn run(args: &[String]) -> Result<(), cli::error::CliError> {
                 Some(cache)
             } else {
                 if cfg.hash_cache {
-                    state.log("info", "--verify：本次运行忽略哈希缓存，已有文件的指纹全部重算");
+                    state.log(
+                        "info",
+                        "--verify：本次运行忽略哈希缓存，已有文件的指纹全部重算",
+                    );
                 }
                 None
             };
@@ -1562,7 +1608,12 @@ fn run(args: &[String]) -> Result<(), cli::error::CliError> {
                             files: r.files,
                             bytes: r.bytes,
                             verified: r.verified,
-                            detail: if r.interrupted { "中断待续" } else { "完成" }.into(),
+                            detail: if r.interrupted {
+                                "中断待续"
+                            } else {
+                                "完成"
+                            }
+                            .into(),
                             peer_name: dev.as_ref().map(|d| d.name.clone()).unwrap_or_default(),
                             peer_id: dev.as_ref().map(|d| d.id.clone()).unwrap_or_default(),
                             peer_platform: dev
@@ -1851,9 +1902,18 @@ mod tests {
     /// 不带端口时补默认端口，否则底层会报 invalid socket address。
     #[test]
     fn normalize_to_adds_default_port() {
-        assert_eq!(normalize_to("192.168.95.100").unwrap(), "192.168.95.100:28718");
-        assert_eq!(normalize_to("192.168.95.100:54418").unwrap(), "192.168.95.100:54418");
-        assert_eq!(normalize_to(" 192.168.95.100 ").unwrap(), "192.168.95.100:28718");
+        assert_eq!(
+            normalize_to("192.168.95.100").unwrap(),
+            "192.168.95.100:28718"
+        );
+        assert_eq!(
+            normalize_to("192.168.95.100:54418").unwrap(),
+            "192.168.95.100:54418"
+        );
+        assert_eq!(
+            normalize_to(" 192.168.95.100 ").unwrap(),
+            "192.168.95.100:28718"
+        );
         // 端口写了但不是数字：直接报错，不能拼成 "host:abc:28718" 误导
         assert!(normalize_to("192.168.95.100:abc").is_err());
         assert_eq!(normalize_to("[::1]:53318").unwrap(), "[::1]:53318");
@@ -1876,4 +1936,3 @@ mod tests {
         assert_eq!(out[1].addr, "192.168.95.100:53318");
     }
 }
-

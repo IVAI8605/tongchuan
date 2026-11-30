@@ -55,7 +55,12 @@ fn check_segment(seg: &str) -> Result<(), String> {
     if seg.ends_with('.') || seg.ends_with(' ') {
         return Err(format!("trailing dot or space: {seg}"));
     }
-    let stem = seg.to_ascii_lowercase().split('.').next().unwrap_or("").to_string();
+    let stem = seg
+        .to_ascii_lowercase()
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .to_string();
     if RESERVED_NAMES.contains(&stem.as_str()) {
         return Err(format!("reserved device name: {seg}"));
     }

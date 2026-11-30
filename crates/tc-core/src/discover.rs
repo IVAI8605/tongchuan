@@ -320,9 +320,14 @@ fn reply_to_ports(from: SocketAddr, a: &Announcement, ports: &[u16]) {
 #[cfg(test)]
 fn listen_on(port: u16, timeout: Duration, self_fingerprint: &str) -> io::Result<Vec<Peer>> {
     let mut seen: HashMap<String, Peer> = HashMap::new();
-    listen_ports_each(&[port], timeout, self_fingerprint, &mut |p: &Peer, _from| {
-        seen.insert(p.addr.clone(), p.clone());
-    })?;
+    listen_ports_each(
+        &[port],
+        timeout,
+        self_fingerprint,
+        &mut |p: &Peer, _from| {
+            seen.insert(p.addr.clone(), p.clone());
+        },
+    )?;
     Ok(seen.into_values().collect())
 }
 
@@ -353,7 +358,10 @@ fn listen_ports_each(
             Err(_) => continue,
         };
         // 多端口轮流读，单次等待缩短到 100ms，两个端口一轮仍是 200ms 左右。
-        if sock.set_read_timeout(Some(Duration::from_millis(100))).is_err() {
+        if sock
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .is_err()
+        {
             if index == 0 {
                 return Err(io::Error::other("发现端口设置读超时失败"));
             }
@@ -474,7 +482,11 @@ mod tests {
         stop.store(true, Ordering::Relaxed);
         let t0 = std::time::Instant::now();
         h.join().unwrap();
-        assert!(t0.elapsed() < Duration::from_secs(2), "停止太慢：{:?}", t0.elapsed());
+        assert!(
+            t0.elapsed() < Duration::from_secs(2),
+            "停止太慢：{:?}",
+            t0.elapsed()
+        );
     }
 
     /// v0.12：两个监听必须能同时绑同一个发现端口。
@@ -568,11 +580,7 @@ mod tests {
         s1.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         s2.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         let a = sample_announcement("reply", "cd".repeat(32));
-        reply_to_ports(
-            SocketAddr::from((Ipv4Addr::LOCALHOST, 9)),
-            &a,
-            &[p1, p2],
-        );
+        reply_to_ports(SocketAddr::from((Ipv4Addr::LOCALHOST, 9)), &a, &[p1, p2]);
         for s in [&s1, &s2] {
             let mut buf = [0u8; 2048];
             let (n, _) = s.recv_from(&mut buf).expect("该端口应收到回执");
@@ -580,4 +588,3 @@ mod tests {
         }
     }
 }
-

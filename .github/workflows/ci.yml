@@ -1,0 +1,59 @@
+name: CI
+
+# 通传质量门禁：把「每轮找 bug 都能找出一堆」的开放式审查，固化成每次提交必过的类别闸。
+# 只跑 Linux x64 的 Rust 端（Android/Windows 需专用构建机，另行在 scripts/ 里跑）。
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 Rust 工具链
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: 缓存 cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: 格式检查
+        run: cargo fmt --all -- --check
+
+      - name: Clippy（生产代码 -D warnings）
+        run: cargo clippy --workspace --lib --bins --all-features -- -D warnings
+
+      - name: 单元 + 端到端测试
+        run: cargo test --workspace
+
+  invariants:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 禁锁中毒 expect（跨线程 panic 会 abort）
+        run: |
+          if grep -rn --include=*.rs -E '\.expect\("[a-z_ ]*poisoned"\)' crates src; then
+            echo "::error::发现锁中毒 expect，请改用 unwrap_or_else(|e| e.into_inner())"; exit 1
+          fi
+      - name: 禁 todo!/unimplemented! 进主干
+        run: |
+          if grep -rn --include=*.rs -E '\b(todo!|unimplemented!)\s*\(' crates src; then
+            echo "::error::发现 todo!/unimplemented!"; exit 1
+          fi
+      - name: 私钥不进库
+        run: |
+          if git grep -nE 'BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY' -- ':!*.md'; then
+            echo "::error::发现私钥"; exit 1
+          fi
