@@ -360,6 +360,11 @@ pub struct DaemonState {
     log_level: AtomicU8,
     /// 日志文件大小上限，同样用原子量避免在 log() 里取 config 锁；0 = 不轮转
     log_max_bytes: AtomicU64,
+    /// 配置落盘的串行化锁。以前是在持有 config 锁的状态下直接 save()，
+    /// 磁盘慢/被占用时会把所有只读配置的请求（状态页、发送、信任）一起卡住。
+    /// 现在改成：拿 config 锁只做内存修改并克隆一份，释放后再拿这把锁落盘，
+    /// 既保证多次保存不交错写同一文件，又不让 IO 挡住读者。
+    pub config_save: Mutex<()>,
 }
 
 impl DaemonState {
@@ -391,6 +396,7 @@ impl DaemonState {
             pair: Arc::new(crate::pair::PairTokens::new()),
             log_level: AtomicU8::new(rank.unwrap_or(2)),
             log_max_bytes: AtomicU64::new(max_bytes),
+            config_save: Mutex::new(()),
         };
         if rank.is_none() {
             state.log(

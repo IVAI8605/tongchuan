@@ -34,12 +34,30 @@ pub const PROTOCOL_VERSION: &str = "0.20";
 pub static RECV_ACTIVE: AtomicBool = AtomicBool::new(false);
 pub static RECV_BYTES: AtomicU64 = AtomicU64::new(0);
 pub static RECV_TOTAL: AtomicU64 = AtomicU64::new(0);
+/// 进度快照的「当前归属会话」。这几个原子量是进程级的，若上一场会话的数据流线程
+/// 还没退完、下一场已经开始，旧线程的 fetch_add 会算进新会话，界面显示的数字就串了。
+/// 每场会话开头领一个递增 id 作为归属，写进度前先核对；换会话即换 id，旧线程自动失效。
+static RECV_OWNER: AtomicU64 = AtomicU64::new(0);
+static RECV_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// 会话结束（含异常返回）时把 RECV_ACTIVE 复位，避免接收页一直停在「接收中」。
-struct RecvActiveGuard;
+/// 只有仍归属本会话时才复位，否则会把下一场会话的「接收中」误清掉。
+struct RecvActiveGuard(u64);
 impl Drop for RecvActiveGuard {
     fn drop(&mut self) {
-        RECV_ACTIVE.store(false, Ordering::Relaxed);
+        // 仅当归属仍是自己时才清 ACTIVE；被别人接管就什么都不做
+        let _ = RECV_OWNER.compare_exchange(self.0, 0, Ordering::Relaxed, Ordering::Relaxed);
+        if RECV_OWNER.load(Ordering::Relaxed) == 0 {
+            RECV_ACTIVE.store(false, Ordering::Relaxed);
+        }
+    }
+}
+
+/// 归属本会话才累加接收字节（旧会话的残留线程写不进来）。
+#[inline]
+fn recv_add_bytes(owner: u64, n: u64) {
+    if RECV_OWNER.load(Ordering::Relaxed) == owner {
+        RECV_BYTES.fetch_add(n, Ordering::Relaxed);
     }
 }
 
@@ -2028,6 +2046,7 @@ fn recv_stream(
     max_blocks: Option<usize>,
     mut inc: Option<&mut IncVerify>,
     abort: &AtomicBool,
+    recv_owner: u64,
 ) -> io::Result<StreamStats> {
     let mut st = StreamStats {
         blocks_written: 0,
@@ -2088,7 +2107,7 @@ fn recv_stream(
                 write_block_to(parts, file_idx as usize, block_idx, &payload)?;
                 st.write_us += t_write.elapsed().as_micros() as u64;
                 // v1.1.0：接收进度累加（多流并发 fetch_add 安全）
-                RECV_BYTES.fetch_add(payload.len() as u64, Ordering::Relaxed);
+                recv_add_bytes(recv_owner, payload.len() as u64);
                 if let Some(v) = inc.as_mut() {
                     v.feed(&manifest.files, file_idx as usize, block_idx, &payload);
                 }
@@ -2123,7 +2142,7 @@ fn recv_stream(
         write_block_to(parts, file_idx as usize, block_idx, &payload)?;
         st.write_us += t_write.elapsed().as_micros() as u64;
         // v1.1.0：接收进度累加（逐块兼容路径）
-        RECV_BYTES.fetch_add(payload.len() as u64, Ordering::Relaxed);
+        recv_add_bytes(recv_owner, payload.len() as u64);
         // 顺路把块哈希和根哈希算掉：这段 CPU 本来就在等下一块的空档里，等于白捡
         if let Some(v) = inc.as_mut() {
             v.feed(&manifest.files, file_idx as usize, block_idx, &payload);
@@ -2468,10 +2487,13 @@ fn handle_session(
     // 与四段耗时（等数据/写盘/发请求/校验）覆盖的区间对齐，不含握手与清单。
     let t_wall = std::time::Instant::now();
     // v1.1.0：初始化接收进度快照；guard 保证无论正常还是异常返回都把 ACTIVE 复位
+    // 领一个新的归属 id 再写快照：老会话若还有数据流线程没退完，它的写入会被 recv_add_bytes 挡掉
+    let recv_owner = RECV_SEQ.fetch_add(1, Ordering::Relaxed);
+    RECV_OWNER.store(recv_owner, Ordering::Relaxed);
     RECV_TOTAL.store(manifest.total_bytes, Ordering::Relaxed);
     RECV_BYTES.store(0, Ordering::Relaxed);
     RECV_ACTIVE.store(true, Ordering::Relaxed);
-    let _recv_guard = RecvActiveGuard;
+    let _recv_guard = RecvActiveGuard(recv_owner);
     // P0：分别累计「等数据」与「写盘」的耗时，用来判断慢在哪一段
     let mut wait_us = 0u64;
     let mut write_us = 0u64;
@@ -2503,6 +2525,7 @@ fn handle_session(
             max_blocks,
             Some(&mut inc),
             &abort,
+            recv_owner,
         )?;
         blocks_written += st.blocks_written;
         wait_us += st.wait_us;
@@ -2535,6 +2558,7 @@ fn handle_session(
                         None,
                         None,
                         abort_ref,
+                        recv_owner,
                     )
                 }));
             }

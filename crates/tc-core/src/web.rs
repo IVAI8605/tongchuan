@@ -1241,7 +1241,9 @@ fn route(
                 Err(_) => return (400, "text/plain", b"bad json".to_vec()),
             };
             let mut mode_change: Option<(String, String)> = None;
-            {
+            // 只持 config 锁做内存修改并克隆一份快照；落盘放到锁外做。
+            // 原因：save() 是同步磁盘 IO，持锁写盘会把状态页/发送/信任这些只读配置的请求一起堵住。
+            let snapshot = {
                 let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(a) = v.get("alias").and_then(|x| x.as_str()) {
                     cfg.alias = a.trim().chars().take(64).collect();
@@ -1257,7 +1259,12 @@ fn route(
                         cfg.trust_mode = m;
                     }
                 }
-                if let Err(e) = cfg.save(&state.config_path) {
+                cfg.clone()
+            };
+            {
+                // 串行化落盘：并发两次保存不许交错写同一个文件
+                let _save = state.config_save.lock().unwrap_or_else(|e| e.into_inner());
+                if let Err(e) = snapshot.save(&state.config_path) {
                     state.log("error", &format!("保存配置失败: {e}"));
                     return (500, "text/plain", b"save failed".to_vec());
                 }

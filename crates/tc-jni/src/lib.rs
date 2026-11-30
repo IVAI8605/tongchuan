@@ -723,8 +723,8 @@ pub fn discover_peers_json(timeout_ms: u64, identity_dir: &str) -> String {
 
 // ---- JNI 薄包装：包名与 Android 工程保持一致 ----
 
-#[no_mangle]
-pub extern "system" fn Java_com_tongchuan_TcNative_startReceiver<'local>(
+#[allow(non_snake_case)]
+fn Java_com_tongchuan_TcNative_startReceiver_inner<'local>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     config: JString<'local>,
@@ -794,7 +794,18 @@ pub extern "system" fn Java_com_tongchuan_TcNative_startReceiver<'local>(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_tongchuan_TcNative_stopReceiver(
+pub extern "system" fn Java_com_tongchuan_TcNative_startReceiver<'local>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    config: JString<'local>,
+) -> jlong {
+    jni_guard(0, move || {
+        Java_com_tongchuan_TcNative_startReceiver_inner(env, _class, config)
+    })
+}
+
+#[allow(non_snake_case)]
+fn Java_com_tongchuan_TcNative_stopReceiver_inner(
     _env: JNIEnv<'_>,
     _class: JClass<'_>,
     handle: jlong,
@@ -807,7 +818,18 @@ pub extern "system" fn Java_com_tongchuan_TcNative_stopReceiver(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_tongchuan_TcNative_statusJson<'local>(
+pub extern "system" fn Java_com_tongchuan_TcNative_stopReceiver(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+) -> jboolean {
+    jni_guard(0, move || {
+        Java_com_tongchuan_TcNative_stopReceiver_inner(_env, _class, handle)
+    })
+}
+
+#[allow(non_snake_case)]
+fn Java_com_tongchuan_TcNative_statusJson_inner<'local>(
     env: JNIEnv<'local>,
     _class: JClass<'local>,
     handle: jlong,
@@ -821,9 +843,20 @@ pub extern "system" fn Java_com_tongchuan_TcNative_statusJson<'local>(
     }
 }
 
-/// 给 Kotlin 侧校验配置用：不启动任何东西，只回报是否合法。
 #[no_mangle]
-pub extern "system" fn Java_com_tongchuan_TcNative_validateConfig<'local>(
+pub extern "system" fn Java_com_tongchuan_TcNative_statusJson<'local>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+) -> jstring {
+    jni_guard(std::ptr::null_mut(), move || {
+        Java_com_tongchuan_TcNative_statusJson_inner(env, _class, handle)
+    })
+}
+
+#[allow(non_snake_case)]
+/// 给 Kotlin 侧校验配置用：不启动任何东西，只回报是否合法。
+fn Java_com_tongchuan_TcNative_validateConfig_inner<'local>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     config: JString<'local>,
@@ -836,6 +869,17 @@ pub extern "system" fn Java_com_tongchuan_TcNative_validateConfig<'local>(
         Ok(c) if c.validate().is_ok() => 1,
         _ => 0,
     }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_tongchuan_TcNative_validateConfig<'local>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    config: JString<'local>,
+) -> jboolean {
+    jni_guard(0, move || {
+        Java_com_tongchuan_TcNative_validateConfig_inner(env, _class, config)
+    })
 }
 
 // ---- 信任库：APK 内「待确认 / 已信任」界面用 ----
@@ -881,8 +925,8 @@ fn trust_snapshot(dir: &str) -> Option<String> {
     Some(json!({ "selfFp": self_fp, "peers": peers, "pending": pending }).to_string())
 }
 
-#[no_mangle]
-pub extern "system" fn Java_com_tongchuan_TcNative_trustJson<'local>(
+#[allow(non_snake_case)]
+fn Java_com_tongchuan_TcNative_trustJson_inner<'local>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     dir: JString<'local>,
@@ -901,7 +945,18 @@ pub extern "system" fn Java_com_tongchuan_TcNative_trustJson<'local>(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_tongchuan_TcNative_trustApprove<'local>(
+pub extern "system" fn Java_com_tongchuan_TcNative_trustJson<'local>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    dir: JString<'local>,
+) -> jstring {
+    jni_guard(std::ptr::null_mut(), move || {
+        Java_com_tongchuan_TcNative_trustJson_inner(env, _class, dir)
+    })
+}
+
+#[allow(non_snake_case)]
+fn Java_com_tongchuan_TcNative_trustApprove_inner<'local>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     dir: JString<'local>,
@@ -927,7 +982,19 @@ pub extern "system" fn Java_com_tongchuan_TcNative_trustApprove<'local>(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_tongchuan_TcNative_trustRevoke<'local>(
+pub extern "system" fn Java_com_tongchuan_TcNative_trustApprove<'local>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    dir: JString<'local>,
+    fp: JString<'local>,
+) -> jboolean {
+    jni_guard(0, move || {
+        Java_com_tongchuan_TcNative_trustApprove_inner(env, _class, dir, fp)
+    })
+}
+
+#[allow(non_snake_case)]
+fn Java_com_tongchuan_TcNative_trustRevoke_inner<'local>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     dir: JString<'local>,
@@ -945,11 +1012,23 @@ pub extern "system" fn Java_com_tongchuan_TcNative_trustRevoke<'local>(
     }
 }
 
+#[no_mangle]
+pub extern "system" fn Java_com_tongchuan_TcNative_trustRevoke<'local>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    dir: JString<'local>,
+    fp: JString<'local>,
+) -> jboolean {
+    jni_guard(0, move || {
+        Java_com_tongchuan_TcNative_trustRevoke_inner(env, _class, dir, fp)
+    })
+}
+
 // ---- v0.20 配对二维码的 JNI 薄包装 ----
 // 四个函数都只做字符串转换，逻辑在 core，和桌面端共用同一份实现。
 
-#[no_mangle]
-pub extern "system" fn Java_com_tongchuan_TcNative_pairIssue<'local>(
+#[allow(non_snake_case)]
+fn Java_com_tongchuan_TcNative_pairIssue_inner<'local>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     dir: JString<'local>,
@@ -971,7 +1050,20 @@ pub extern "system" fn Java_com_tongchuan_TcNative_pairIssue<'local>(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_tongchuan_TcNative_pairStatus<'local>(
+pub extern "system" fn Java_com_tongchuan_TcNative_pairIssue<'local>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    dir: JString<'local>,
+    addr: JString<'local>,
+    name: JString<'local>,
+) -> jstring {
+    jni_guard(std::ptr::null_mut(), move || {
+        Java_com_tongchuan_TcNative_pairIssue_inner(env, _class, dir, addr, name)
+    })
+}
+
+#[allow(non_snake_case)]
+fn Java_com_tongchuan_TcNative_pairStatus_inner<'local>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     dir: JString<'local>,
@@ -993,7 +1085,20 @@ pub extern "system" fn Java_com_tongchuan_TcNative_pairStatus<'local>(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_tongchuan_TcNative_pairRevoke<'local>(
+pub extern "system" fn Java_com_tongchuan_TcNative_pairStatus<'local>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    dir: JString<'local>,
+    addr: JString<'local>,
+    name: JString<'local>,
+) -> jstring {
+    jni_guard(std::ptr::null_mut(), move || {
+        Java_com_tongchuan_TcNative_pairStatus_inner(env, _class, dir, addr, name)
+    })
+}
+
+#[allow(non_snake_case)]
+fn Java_com_tongchuan_TcNative_pairRevoke_inner<'local>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     dir: JString<'local>,
@@ -1009,7 +1114,18 @@ pub extern "system" fn Java_com_tongchuan_TcNative_pairRevoke<'local>(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_tongchuan_TcNative_pairParse<'local>(
+pub extern "system" fn Java_com_tongchuan_TcNative_pairRevoke<'local>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    dir: JString<'local>,
+) -> jstring {
+    jni_guard(std::ptr::null_mut(), move || {
+        Java_com_tongchuan_TcNative_pairRevoke_inner(env, _class, dir)
+    })
+}
+
+#[allow(non_snake_case)]
+fn Java_com_tongchuan_TcNative_pairParse_inner<'local>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     text: JString<'local>,
@@ -1024,9 +1140,20 @@ pub extern "system" fn Java_com_tongchuan_TcNative_pairParse<'local>(
     }
 }
 
-/// 列目录。返回 JSON 字符串；参数非法时返回 null，由宿主按「接口不可用」处理。
 #[no_mangle]
-pub extern "system" fn Java_com_tongchuan_TcNative_listPath<'local>(
+pub extern "system" fn Java_com_tongchuan_TcNative_pairParse<'local>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    text: JString<'local>,
+) -> jstring {
+    jni_guard(std::ptr::null_mut(), move || {
+        Java_com_tongchuan_TcNative_pairParse_inner(env, _class, text)
+    })
+}
+
+#[allow(non_snake_case)]
+/// 列目录。返回 JSON 字符串；参数非法时返回 null，由宿主按「接口不可用」处理。
+fn Java_com_tongchuan_TcNative_listPath_inner<'local>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     path: JString<'local>,
@@ -1041,9 +1168,31 @@ pub extern "system" fn Java_com_tongchuan_TcNative_listPath<'local>(
     }
 }
 
-/// 发送。参数全部用字符串，避免在 JNI 层处理数组对象；paths 是 JSON 字符串数组。
 #[no_mangle]
-pub extern "system" fn Java_com_tongchuan_TcNative_sendJson<'local>(
+pub extern "system" fn Java_com_tongchuan_TcNative_listPath<'local>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    path: JString<'local>,
+) -> jstring {
+    jni_guard(std::ptr::null_mut(), move || {
+        Java_com_tongchuan_TcNative_listPath_inner(env, _class, path)
+    })
+}
+
+/// JNI 边界 panic 兜底。
+/// `extern "system"` 函数里 panic 会直接 abort 整个 App 进程（不是 unwind 到 Java），
+/// 而这里处理的是手机端不可信输入（路径、JSON、对端数据），任何一处漏网都会让用户看到闪退。
+/// 所以统一在边界把 panic 转成「安全默认值」：字符串返回 null、布尔返回 false、数值返回 0。
+fn jni_guard<T: Copy>(default: T, f: impl FnOnce() -> T) -> T {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(v) => v,
+        Err(_) => default,
+    }
+}
+
+#[allow(non_snake_case)]
+/// 发送。参数全部用字符串，避免在 JNI 层处理数组对象；paths 是 JSON 字符串数组。
+fn Java_com_tongchuan_TcNative_sendJson_inner<'local>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     target: JString<'local>,
@@ -1090,9 +1239,38 @@ pub extern "system" fn Java_com_tongchuan_TcNative_sendJson<'local>(
     }
 }
 
-/// v0.16：查对端可用落点，返回 JSON。参数与 sendJson 的前半段一致。
 #[no_mangle]
-pub extern "system" fn Java_com_tongchuan_TcNative_listDestinations<'local>(
+pub extern "system" fn Java_com_tongchuan_TcNative_sendJson<'local>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    target: JString<'local>,
+    peer_fp: JString<'local>,
+    paths_json: JString<'local>,
+    pair_code: JString<'local>,
+    identity_dir: JString<'local>,
+    device_name: JString<'local>,
+    force: jboolean,
+    dest_id: JString<'local>,
+) -> jstring {
+    jni_guard(std::ptr::null_mut(), move || {
+        Java_com_tongchuan_TcNative_sendJson_inner(
+            env,
+            _class,
+            target,
+            peer_fp,
+            paths_json,
+            pair_code,
+            identity_dir,
+            device_name,
+            force,
+            dest_id,
+        )
+    })
+}
+
+#[allow(non_snake_case)]
+/// v0.16：查对端可用落点，返回 JSON。参数与 sendJson 的前半段一致。
+fn Java_com_tongchuan_TcNative_listDestinations_inner<'local>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     target: JString<'local>,
@@ -1123,9 +1301,32 @@ pub extern "system" fn Java_com_tongchuan_TcNative_listDestinations<'local>(
     }
 }
 
-/// 当前发送进度（JSON）。发送期间由界面每 300ms 轮询一次，结束后仍可读到最后一次快照。
 #[no_mangle]
-pub extern "system" fn Java_com_tongchuan_TcNative_sendProgress<'local>(
+pub extern "system" fn Java_com_tongchuan_TcNative_listDestinations<'local>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    target: JString<'local>,
+    peer_fp: JString<'local>,
+    pair_code: JString<'local>,
+    identity_dir: JString<'local>,
+    device_name: JString<'local>,
+) -> jstring {
+    jni_guard(std::ptr::null_mut(), move || {
+        Java_com_tongchuan_TcNative_listDestinations_inner(
+            env,
+            _class,
+            target,
+            peer_fp,
+            pair_code,
+            identity_dir,
+            device_name,
+        )
+    })
+}
+
+#[allow(non_snake_case)]
+/// 当前发送进度（JSON）。发送期间由界面每 300ms 轮询一次，结束后仍可读到最后一次快照。
+fn Java_com_tongchuan_TcNative_sendProgress_inner<'local>(
     env: JNIEnv<'local>,
     _class: JClass<'local>,
 ) -> jstring {
@@ -1135,9 +1336,19 @@ pub extern "system" fn Java_com_tongchuan_TcNative_sendProgress<'local>(
     }
 }
 
-/// v1.1.0：接收进度（给 Android 接收页轮询）。与 sendProgress 同构，只是数据源是接收端原子。
 #[no_mangle]
-pub extern "system" fn Java_com_tongchuan_TcNative_recvProgress<'local>(
+pub extern "system" fn Java_com_tongchuan_TcNative_sendProgress<'local>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) -> jstring {
+    jni_guard(std::ptr::null_mut(), move || {
+        Java_com_tongchuan_TcNative_sendProgress_inner(env, _class)
+    })
+}
+
+#[allow(non_snake_case)]
+/// v1.1.0：接收进度（给 Android 接收页轮询）。与 sendProgress 同构，只是数据源是接收端原子。
+fn Java_com_tongchuan_TcNative_recvProgress_inner<'local>(
     env: JNIEnv<'local>,
     _class: JClass<'local>,
 ) -> jstring {
@@ -1147,10 +1358,20 @@ pub extern "system" fn Java_com_tongchuan_TcNative_recvProgress<'local>(
     }
 }
 
+#[no_mangle]
+pub extern "system" fn Java_com_tongchuan_TcNative_recvProgress<'local>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) -> jstring {
+    jni_guard(std::ptr::null_mut(), move || {
+        Java_com_tongchuan_TcNative_recvProgress_inner(env, _class)
+    })
+}
+
+#[allow(non_snake_case)]
 /// 暂停 / 继续当前发送（v0.11）。暂停在块边界生效：不再向对端供块，
 /// 连接、位图与已传块都保留，继续后从断点接着发。
-#[no_mangle]
-pub extern "system" fn Java_com_tongchuan_TcNative_sendPause<'local>(
+fn Java_com_tongchuan_TcNative_sendPause_inner<'local>(
     _env: JNIEnv<'local>,
     _class: JClass<'local>,
     paused: jboolean,
@@ -1164,9 +1385,20 @@ pub extern "system" fn Java_com_tongchuan_TcNative_sendPause<'local>(
     }
 }
 
-/// 取消当前发送（v0.11）。接收端会留下 `.tcpart`，下次同名发送可续传，不算数据损坏。
 #[no_mangle]
-pub extern "system" fn Java_com_tongchuan_TcNative_sendCancel<'local>(
+pub extern "system" fn Java_com_tongchuan_TcNative_sendPause<'local>(
+    _env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    paused: jboolean,
+) {
+    jni_guard((), move || {
+        Java_com_tongchuan_TcNative_sendPause_inner(_env, _class, paused)
+    })
+}
+
+#[allow(non_snake_case)]
+/// 取消当前发送（v0.11）。接收端会留下 `.tcpart`，下次同名发送可续传，不算数据损坏。
+fn Java_com_tongchuan_TcNative_sendCancel_inner<'local>(
     _env: JNIEnv<'local>,
     _class: JClass<'local>,
 ) {
@@ -1175,9 +1407,19 @@ pub extern "system" fn Java_com_tongchuan_TcNative_sendCancel<'local>(
     }
 }
 
-/// 听一轮发现公告，返回 JSON（见 discover_peers_json）。
 #[no_mangle]
-pub extern "system" fn Java_com_tongchuan_TcNative_discoverPeers<'local>(
+pub extern "system" fn Java_com_tongchuan_TcNative_sendCancel<'local>(
+    _env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) {
+    jni_guard((), move || {
+        Java_com_tongchuan_TcNative_sendCancel_inner(_env, _class)
+    })
+}
+
+#[allow(non_snake_case)]
+/// 听一轮发现公告，返回 JSON（见 discover_peers_json）。
+fn Java_com_tongchuan_TcNative_discoverPeers_inner<'local>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     timeout_ms: jlong,
@@ -1196,6 +1438,18 @@ pub extern "system" fn Java_com_tongchuan_TcNative_discoverPeers<'local>(
         Ok(v) => v.into_raw(),
         Err(_) => std::ptr::null_mut(),
     }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_tongchuan_TcNative_discoverPeers<'local>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    timeout_ms: jlong,
+    identity_dir: JString<'local>,
+) -> jstring {
+    jni_guard(std::ptr::null_mut(), move || {
+        Java_com_tongchuan_TcNative_discoverPeers_inner(env, _class, timeout_ms, identity_dir)
+    })
 }
 
 #[cfg(test)]

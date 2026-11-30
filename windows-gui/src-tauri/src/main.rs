@@ -797,10 +797,13 @@ fn watch_received(app: tauri::AppHandle, history: PathBuf) {
                     .unwrap_or("")
                     .to_string();
                 let dest = app.state::<ToastState>().dest.clone();
-                let target = if first.is_empty() {
-                    dest.clone()
-                } else {
-                    dest.join(&first)
+                // roots[0] 来自发送方的会话数据，不能直接 join：
+                // PathBuf::join 遇到绝对路径/盘符/UNC 会整个替换掉 dest，
+                // 于是一个精心构造的根名就能让「打开落点」去开任意目录。
+                // 这里只接受「安全的单段/多段相对路径」，其余一律退回接收根目录。
+                let target = match safe_rel_under(&dest, &first) {
+                    Some(p) => p,
+                    None => dest.clone(),
                 };
                 let mut text = format!("收到 {} 个文件 · {}", files, human_bytes(bytes));
                 if !peer.is_empty() {
@@ -810,6 +813,31 @@ fn watch_received(app: tauri::AppHandle, history: PathBuf) {
             }
         }
     });
+}
+
+/// 把发送方给的相对根名安全地拼到接收根目录下。
+/// 拒绝：绝对路径、盘符（`C:`）、UNC（`\\`）、以及任何 `..` 段——这些都会让 join 逃出接收目录。
+fn safe_rel_under(dest: &Path, rel: &str) -> Option<PathBuf> {
+    let rel = rel.trim();
+    if rel.is_empty() {
+        return Some(dest.to_path_buf());
+    }
+    // 统一分隔符后逐段检查
+    let normalized = rel.replace('\\', "/");
+    if normalized.starts_with('/') || normalized.contains(':') {
+        return None;
+    }
+    let mut out = dest.to_path_buf();
+    for seg in normalized.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            return None;
+        }
+        out.push(seg);
+    }
+    Some(out)
 }
 
 #[tauri::command]
