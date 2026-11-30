@@ -45,9 +45,13 @@ static RECV_SEQ: AtomicU64 = AtomicU64::new(1);
 struct RecvActiveGuard(u64);
 impl Drop for RecvActiveGuard {
     fn drop(&mut self) {
-        // 仅当归属仍是自己时才清 ACTIVE；被别人接管就什么都不做
-        let _ = RECV_OWNER.compare_exchange(self.0, 0, Ordering::Relaxed, Ordering::Relaxed);
-        if RECV_OWNER.load(Ordering::Relaxed) == 0 {
+        // 只有「成功把归属从自己改成 0」才清 ACTIVE。
+        // 不能写成 CAS 之后再 load==0 判断：两步之间新会话可能已经 store 了新的 owner 和
+        // ACTIVE=true，那样旧会话会把新会话的 ACTIVE 误清掉，新会话整场界面都显示未在接收。
+        if RECV_OWNER
+            .compare_exchange(self.0, 0, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+        {
             RECV_ACTIVE.store(false, Ordering::Relaxed);
         }
     }

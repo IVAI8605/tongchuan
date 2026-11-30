@@ -19,6 +19,13 @@ public final class TcNative {
     public static native String statusJson(long handle);
 
     /**
+     * 校验一份接收端配置 JSON 是否合法（不启动任何东西、不落盘）。
+     * 返回 true 表示可用来启动接收；false 表示配置有误，具体原因看日志。
+     * 供设置页「保存前先验一遍」用，避免带着坏配置去起服务再失败。
+     */
+    public static native boolean validateConfig(String configJson);
+
+    /**
      * 信任库快照：{"peers":[...],"pending":[...]}。传 identityDir，
      * 与接收端门禁读的是同一个 trust.jsonl；失败返回 null。
      */

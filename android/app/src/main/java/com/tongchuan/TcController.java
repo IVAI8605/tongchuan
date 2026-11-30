@@ -484,8 +484,8 @@ public class TcController {
         ensureNotificationPermission();
         setWantRunning(true);
         recvPending = true;
-        pendingWantRunning = wantRunning;
-        recvPendingDeadline = System.currentTimeMillis() + (wantRunning ? 16000 : 7000);
+        pendingWantRunning = true;
+        recvPendingDeadline = System.currentTimeMillis() + 16000;
         ui.setRecvPending(true);
         ui.setStatusText("常驻：正在启动…（等待端口就绪）");
         ui.setStatusOk(false);
@@ -496,8 +496,8 @@ public class TcController {
     public void stopRecv() {
         setWantRunning(false);
         recvPending = true;
-        pendingWantRunning = wantRunning;
-        recvPendingDeadline = System.currentTimeMillis() + (wantRunning ? 16000 : 7000);
+        pendingWantRunning = false;
+        recvPendingDeadline = System.currentTimeMillis() + 7000;
         ui.setRecvPending(true);
         ui.setStatusText("常驻：正在停止…");
         ui.setStatusOk(false);

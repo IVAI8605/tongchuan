@@ -40,6 +40,35 @@ if [ -z "$poison" ]; then ok "no poisoned-expect"; else bad "poisoned-expect"; e
 todo=$(grep -rn --include=*.rs -E '\b(todo!|unimplemented!)\s*\(' crates src 2>/dev/null || true)
 if [ -z "$todo" ]; then ok "no todo!/unimplemented!"; else bad "todo! present"; echo "$todo" | head -20; fi
 
+echo "== 4c/6 JNI 导出 <-> Java 声明 一致性 =="
+# 历史坑：Rust 导出了 validateConfig 但 TcNative.java 没声明（多余导出，不报错但没人用）；
+# 反过来 Java 声明了 Rust 没导出才是致命的（UnsatisfiedLinkError）。两个方向都查。
+jni_rs=crates/tc-jni/src/lib.rs
+jni_java=android/app/src/main/java/com/tongchuan/TcNative.java
+if [ -f "$jni_rs" ] && [ -f "$jni_java" ]; then
+  # Rust 侧：Java_com_tongchuan_TcNative_<name>，只取真正导出（有 #[no_mangle] 且非 _inner）
+  grep -B1 -E '^pub extern "system" fn Java_com_tongchuan_TcNative_' "$jni_rs" \
+    | grep -A1 '#\[no_mangle\]' | grep -oE 'Java_com_tongchuan_TcNative_[A-Za-z0-9_]+' \
+    | sed 's/Java_com_tongchuan_TcNative_//' | sort -u > /tmp/tc_jni_rs.$$
+  # Java 侧：native 方法声明
+  grep -oE '\bnative\b[^;]*\b([A-Za-z0-9_]+)\s*\(' "$jni_java" \
+    | grep -oE '[A-Za-z0-9_]+\s*\($' | tr -d ' (' | sort -u > /tmp/tc_jni_java.$$
+  missing=$(comm -13 /tmp/tc_jni_rs.$$ /tmp/tc_jni_java.$$ || true)
+  if [ -n "$missing" ]; then
+    bad "Java 声明了但 Rust 未导出（会 UnsatisfiedLinkError）"; echo "$missing"
+  else
+    extra=$(comm -23 /tmp/tc_jni_rs.$$ /tmp/tc_jni_java.$$ || true)
+    if [ -n "$extra" ]; then
+      # 多余导出只是冗余，给提示不判失败
+      echo "NOTE  多余导出（Java 未声明，不报错）：$(echo $extra)"
+    fi
+    ok "JNI 导出与 Java 声明一致"
+  fi
+  rm -f /tmp/tc_jni_rs.$$ /tmp/tc_jni_java.$$
+else
+  echo "SKIP  JNI 一致性（找不到 $jni_rs 或 $jni_java）"
+fi
+
 echo "== 5/6 明文密钥 / 私钥不进库 =="
 # 只查「会被提交」的源码/脚本/文档；_keys/、cache/、*.log 本身已在 .gitignore
 leak=$(git grep -nE 'BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY' -- ':!*.md' 2>/dev/null || true)

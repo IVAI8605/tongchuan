@@ -34,6 +34,23 @@ static HANDLES: OnceLock<Mutex<HashMap<u64, Arc<Runtime>>>> = OnceLock::new();
 /// 用户点发送到结束之间才有意义，页面不必常驻轮询（只在发送期间每 300ms 拉一次）。
 static SEND_PROGRESS: OnceLock<Mutex<Option<SendProgressView>>> = OnceLock::new();
 static SEND_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// 发送活动的 RAII 兜底。
+/// 以前是「进去 store(true) → 跑完 store(false)」，但中间任何 panic（现在会被 JNI 边界的
+/// jni_guard 捕获）都会跳过复位，于是 SEND_ACTIVE 永远为 true，发送页卡在「发送中」再也发不了。
+/// 用 Drop 保证无论正常返回、报错还是 unwind，都一定复位。
+struct SendActiveGuard;
+impl SendActiveGuard {
+    fn new() -> Self {
+        SEND_ACTIVE.store(true, Ordering::Relaxed);
+        Self
+    }
+}
+impl Drop for SendActiveGuard {
+    fn drop(&mut self) {
+        SEND_ACTIVE.store(false, Ordering::Relaxed);
+    }
+}
 /// 当前这次发送的控制位（暂停 / 取消）。每次 sendJson 换一个新的，
 /// 界面通过 sendPause / sendCancel 拿到同一个实例来改状态。
 static SEND_CTL: OnceLock<Mutex<Option<Arc<SendControl>>>> = OnceLock::new();
@@ -83,7 +100,17 @@ pub fn recv_progress_json() -> String {
     let speed = {
         let mut s = match recv_sample().lock() {
             Ok(g) => g,
-            Err(_) => return json!({ "active": active, "percent": 0 }).to_string(),
+            Err(_) => {
+                // 缺省分支也要给全 TcNative.java 声明的键，别让调用方按固定键解析时拿到 undefined
+                return json!({
+                    "active": active,
+                    "percent": 0,
+                    "bytesReceived": 0,
+                    "totalBytes": 0,
+                    "speedBps": 0,
+                })
+                .to_string();
+            }
         };
         let now = Instant::now();
         let dt = now.duration_since(s.1).as_secs_f64();
@@ -140,7 +167,22 @@ pub fn send_progress_json() -> String {
             })
             .to_string()
         }
-        None => json!({ "active": active, "percent": 0 }).to_string(),
+        // 同上：首次发送前读取时也给全字段，保持 JSON 契约稳定
+        None => json!({
+            "active": active,
+            "percent": 0,
+            "phase": "idle",
+            "scanFiles": 0,
+            "scanBytes": 0,
+            "bytesSent": 0,
+            "totalBytes": 0,
+            "blocksSent": 0,
+            "totalBlocks": 0,
+            "files": 0,
+            "current": "",
+            "speedBps": 0,
+        })
+        .to_string(),
     }
 }
 
@@ -224,13 +266,32 @@ pub fn start_receiver_with(config_json: &str, notifier: Option<Notifier>) -> Res
         // 所以不需要每轮重建。identity_dir 与界面读的信任库是同一个目录。
         // v0.20：挂上二维码令牌表。它与界面「配对二维码」共享同一个实例，
         // 所以界面上点「立即作废」后，下一场会话立刻不再认这张码。
-        let gate = TrustGate::new(
-            Arc::new(TrustStore::new(&cfg2.identity_dir)),
-            TrustMode::parse(&cfg2.trust_mode),
-            cfg2.pair_code.clone(),
-        )
-        .with_pair_tokens(pair_tokens_for(&cfg2.identity_dir.to_string_lossy()));
+        // 门禁在循环外建一次。构建本身也可能 panic（读身份目录/令牌表），
+        // 所以用 Option 承载：建不出来就每轮记一次错误并退避，而不是让 worker 线程直接消失。
+        let build_gate = || {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                TrustGate::new(
+                    Arc::new(TrustStore::new(&cfg2.identity_dir)),
+                    TrustMode::parse(&cfg2.trust_mode),
+                    cfg2.pair_code.clone(),
+                )
+                .with_pair_tokens(pair_tokens_for(&cfg2.identity_dir.to_string_lossy()))
+            }))
+            .ok()
+        };
+        let mut gate = build_gate();
         while !stop2.load(Ordering::Relaxed) {
+            // 上一轮建门禁失败（panic）时在这里重试一次；仍失败就退避，别忙循环耗电
+            if gate.is_none() {
+                *rt2.last_error.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some("信任门禁初始化 panic（已恢复，正在重试）".to_string());
+                thread::sleep(Duration::from_secs(2));
+                if stop2.load(Ordering::Relaxed) {
+                    break;
+                }
+                gate = build_gate();
+                continue;
+            }
             // 接收端并行流数改为读配置（默认 4）。历史上固定单流是担心手机发热，
             // 但单条 TCP 在 2.4G Wi-Fi 有丢包时会被 cwnd/RTT 卡住，多流能明显抬升聚合吞吐；
             // 配置里 streams=1 仍可退回单流。实际条数还会被 effective_streams 按对端能力/工作量收敛。
@@ -244,7 +305,7 @@ pub fn start_receiver_with(config_json: &str, notifier: Option<Notifier>) -> Res
                     None,
                     cfg2.pair_code.as_deref(),
                     &HashMap::new(),
-                    Some(&gate),
+                    gate.as_ref(),
                     want_streams,
                 )
             }))
@@ -261,7 +322,10 @@ pub fn start_receiver_with(config_json: &str, notifier: Option<Notifier>) -> Res
                     rt2.bytes.fetch_add(r.bytes, Ordering::Relaxed);
                     // 只在会话真正结束（含中断）时通知一次，不按块通知，避免大文件刷屏刷声。
                     if let Some(n) = &rt2.notifier {
-                        n(TransferEvent {
+                        // 通知回调会穿到 Java 层（弹通知/写 UI）。那里 panic 会连带打死
+                        // 整个接收 worker，导致 status 仍报 running 但端口无人 accept。
+                        // 用 catch_unwind 兜住：通知失败不该让接收服务消失。
+                        let ev = TransferEvent {
                             files: r.files,
                             bytes: r.bytes,
                             interrupted: r.interrupted,
@@ -273,7 +337,8 @@ pub fn start_receiver_with(config_json: &str, notifier: Option<Notifier>) -> Res
                                 .as_ref()
                                 .map(|d| d.name.clone())
                                 .unwrap_or_default(),
-                        });
+                        };
+                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| n(ev)));
                     }
                 }
                 Err(e) => {
@@ -580,8 +645,9 @@ pub fn send_json(
         dev.name = device_name.trim().to_string();
     }
 
-    // 进度只更新内存快照，不落盘、不进协议；发送结束后 active 置 false，快照保留供界面显示最终结果
-    SEND_ACTIVE.store(true, Ordering::Relaxed);
+    // 进度只更新内存快照，不落盘、不进协议；发送结束后 active 置 false，快照保留供界面显示最终结果。
+    // 用 guard 而不是裸 store：panic 时也要复位，否则发送页永久卡在「发送中」。
+    let _send_active = SendActiveGuard::new();
     if let Ok(mut g) = progress_slot().lock() {
         *g = Some(SendProgressView::default());
     }
@@ -623,7 +689,6 @@ pub fn send_json(
             },
         },
     );
-    SEND_ACTIVE.store(false, Ordering::Relaxed);
 
     match result {
         Ok(r) => json!({
@@ -799,7 +864,10 @@ pub extern "system" fn Java_com_tongchuan_TcNative_startReceiver<'local>(
     _class: JClass<'local>,
     config: JString<'local>,
 ) -> jlong {
-    jni_guard(0, move || {
+    // 默认值必须是 -1 而不是 0：内层失败一律返回 -1，Android 用 `if (h < 0)` 判失败。
+    // 若这里给 0，panic 会被当成「启动成功、句柄 0」，界面显示正在等待接收但实际没有接收端，
+    // 而且 worker 若已 spawn，端口会被泄漏线程占住，之后重启一直 bind 失败。
+    jni_guard(-1, move || {
         Java_com_tongchuan_TcNative_startReceiver_inner(env, _class, config)
     })
 }
