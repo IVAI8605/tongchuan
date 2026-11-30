@@ -5,6 +5,7 @@ use rustls::{ClientConfig, ClientConnection, ServerConfig, ServerConnection, Str
 use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// `Send`：并发接收时每条连接会被交给独立线程处理，流必须能跨线程移动。
 /// `peer_cert_fingerprint`：TLS 接收端握手完成后才能取到客户端证书，
@@ -30,6 +31,13 @@ pub trait Accepter: Send + Sync {
     /// 默认返回 None，内存接入或测试接入不必关心它。
     fn accept_with_peer(&self) -> io::Result<(BoxedStream, Option<String>)> {
         Ok((self.accept()?, None))
+    }
+
+    /// 带超时的 accept：单会话接收端要等发送端补开若干条数据连接，
+    /// 一旦对端握手完却不来连接，无限 `accept()` 会把接收线程永久挂死。
+    /// 默认实现退化为阻塞 accept（内存/测试接入用不到超时）；真实 TCP 接入覆盖它。
+    fn accept_timeout(&self, _timeout: Duration) -> io::Result<BoxedStream> {
+        self.accept()
     }
 }
 
@@ -141,6 +149,33 @@ pub struct PlainAccepter {
     pub listener: TcpListener,
 }
 
+/// 在超时内 accept 一条 TCP 连接：把监听器切非阻塞轮询，成功后恢复阻塞并返回阻塞套接字。
+/// 只用在一段独占的 accept 阶段（单会话等数据连接），不会和别的 accept 并发抢同一个监听器。
+fn accept_tcp_timeout(listener: &TcpListener, timeout: Duration) -> io::Result<TcpStream> {
+    let deadline = Instant::now() + timeout;
+    listener.set_nonblocking(true)?;
+    let result = loop {
+        match listener.accept() {
+            Ok((tcp, _)) => break Ok(tcp),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                if Instant::now() >= deadline {
+                    break Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "等待数据连接超时（对端握手后未补开数据连接）",
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => break Err(e),
+        }
+    };
+    // 无论成败都恢复阻塞，避免把共享监听器留成非阻塞让后续 accept 空转
+    let _ = listener.set_nonblocking(false);
+    let tcp = result?;
+    tcp.set_nonblocking(false)?;
+    Ok(tcp)
+}
+
 impl Accepter for PlainAccepter {
     fn accept(&self) -> io::Result<BoxedStream> {
         let (tcp, _) = self.listener.accept()?;
@@ -150,6 +185,13 @@ impl Accepter for PlainAccepter {
     fn accept_with_peer(&self) -> io::Result<(BoxedStream, Option<String>)> {
         let (tcp, peer) = self.listener.accept()?;
         Ok((Box::new(PlainStream(tcp)), Some(peer.to_string())))
+    }
+
+    fn accept_timeout(&self, timeout: Duration) -> io::Result<BoxedStream> {
+        Ok(Box::new(PlainStream(accept_tcp_timeout(
+            &self.listener,
+            timeout,
+        )?)))
     }
 }
 
@@ -179,5 +221,14 @@ impl Accepter for TlsAccepter {
             }),
             Some(peer.to_string()),
         ))
+    }
+
+    fn accept_timeout(&self, timeout: Duration) -> io::Result<BoxedStream> {
+        let tcp = accept_tcp_timeout(&self.listener, timeout)?;
+        let conn = ServerConnection::new(self.config.clone())
+            .map_err(|e| io::Error::other(e.to_string()))?;
+        Ok(Box::new(TlsServerStream {
+            inner: StreamOwned::new(conn, tcp),
+        }))
     }
 }

@@ -102,7 +102,9 @@ public class ReceiverService extends Service {
         createChannel();
         startForeground(NOTIFICATION_ID, buildNotification("正在等待接收"));
         acquireKeepAliveLocks();
-        launchReceiver();
+        // 原生起接收端（bind 端口、建 TLS）可能因端口被占而阻塞/重试，放主线程会卡 UI 甚至 ANR。
+        // 移到后台线程；通知更新是线程安全的。
+        new Thread(this::launchReceiver, "tc-recv-start").start();
         // v0.21：常驻接收时同时监听截图目录，新截图自动走文件通道发给电脑
         ScreenshotWatcher.start(this);
     }
@@ -167,7 +169,7 @@ public class ReceiverService extends Service {
             return START_NOT_STICKY;
         }
         if (intent != null && ACTION_RESTART.equals(intent.getAction())) {
-            launchReceiver();
+            new Thread(this::launchReceiver, "tc-recv-restart").start();
             return START_STICKY;
         }
         // 被系统回收后重新拉起时，说明我们本来就该常驻
@@ -308,7 +310,13 @@ public class ReceiverService extends Service {
             OpsLog.append(s, "recv_done", e);
         } catch (Exception ignored) {
         }
-        s.showArrived(files, bytes, interrupted, verified, infoJson);
+        try {
+            s.showArrived(files, bytes, interrupted, verified, infoJson);
+        } catch (Exception e) {
+            // 回调与「停止常驻」几乎同时时，服务可能已 onDestroy；个别机型对已销毁 Service
+            // 取系统服务会抛 IllegalStateException，兜住避免收尾把进程带崩（通知丢失可接受）。
+            Log.w(TAG, "送达通知发送失败（服务可能已停止）", e);
+        }
     }
 
     /** 另开一条渠道：常驻通知是 LOW（不响），送达通知要 DEFAULT（响一下但不能亮屏）。 */

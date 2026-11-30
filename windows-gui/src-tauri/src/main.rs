@@ -249,7 +249,14 @@ fn install_shell_menu() {
                 continue;
             }
             let p = &peers[i];
-            let label = format!("用通传发送到 {}", p.name);
+            // 公告内容来自同网段任意设备，未加校验直接写进注册表动词会被污染：
+            // 超长/控制字符写坏菜单、指纹里带引号破坏 command 值。这里过一道白名单，
+            // 不合格的条目直接不建菜单（行为仍是固定 exe，不构成代码执行，但要去掉噪声与破坏）。
+            if !is_valid_fp(&p.fp) || !is_valid_addr(&p.addr) {
+                reg_del(&key);
+                continue;
+            }
+            let label = format!("用通传发送到 {}", sanitize_menu_text(&p.name, 32));
             reg_add(&key, None, &label);
             reg_add(&key, Some("MUIVerb"), &label);
             reg_add(&key, Some("Icon"), &icon_value);
@@ -267,6 +274,39 @@ fn install_shell_menu() {
             );
             reg_add(&format!("{key}\\command"), None, &cmdline);
         }
+    }
+}
+
+/// 指纹必须是 64 位十六进制：写进注册表命令行前先校验，避免脏公告破坏 command 值。
+fn is_valid_fp(fp: &str) -> bool {
+    fp.len() == 64 && fp.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// 地址必须是 `host:port`（port 数字），且不含空白/引号/反斜杠等会破坏命令行的字符。
+fn is_valid_addr(addr: &str) -> bool {
+    if addr.chars().any(|c| c.is_whitespace() || c == '"' || c == '\\' || c == '\'') {
+        return false;
+    }
+    match addr.rsplit_once(':') {
+        Some((host, port)) => {
+            !host.is_empty() && !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit())
+        }
+        None => false,
+    }
+}
+
+/// 把公告里的设备名清洗成安全的菜单文本：去掉控制字符与引号、反斜杠，按字符数截断。
+fn sanitize_menu_text(name: &str, max_chars: usize) -> String {
+    let cleaned: String = name
+        .chars()
+        .filter(|c| !c.is_control() && *c != '"' && *c != '\\' && *c != '&')
+        .take(max_chars)
+        .collect();
+    let cleaned = cleaned.trim();
+    if cleaned.is_empty() {
+        "设备".to_string()
+    } else {
+        cleaned.to_string()
     }
 }
 
@@ -461,7 +501,9 @@ fn config_destination(cfg: &Path, fallback: &Path) -> PathBuf {
                 continue;
             }
             if let Some(v) = line.split_once('=').map(|(_, v)| v) {
-                let v = v.trim().trim_matches('"').trim();
+                // 同时剥双引号与单引号：TOML 字面量可能是 'D:/x'（单引号），只剥双引号会带引号返回，
+                // 「打开落点目录」拿到带引号路径就打不开。
+                let v = v.trim().trim_matches(|c| c == '"' || c == '\'').trim();
                 if !v.is_empty() {
                     return PathBuf::from(v.replace('/', "\\"));
                 }

@@ -41,6 +41,11 @@ class MainActivity : ComponentActivity() {
         controller.onPause()
     }
 
+    override fun onDestroy() {
+        controller.onDestroy()
+        super.onDestroy()
+    }
+
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)

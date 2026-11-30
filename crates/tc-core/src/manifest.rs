@@ -6,7 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeviceInfo {
@@ -195,43 +195,80 @@ fn hash_jobs(
             // 显式取引用再 move 进闭包：直接 move 会把原子计数器本身移走，后续线程就用不了了。
             let (next, done, done_bytes, error, out) = (&next, &done, &done_bytes, &error, &out);
             let builder = std::thread::Builder::new().name(format!("tc-hash-{idx}"));
-            // 极端资源不足时线程可能起不来，退回匿名线程继续跑，不影响正确性
-            let _ = builder.spawn_scoped(s, move || loop {
-                let i = next.fetch_add(1, Ordering::Relaxed);
-                if i >= total {
-                    break;
-                }
-                // 任意一个文件失败就够了，其余线程尽快退出，不再白读盘
-                if error.lock().map(|g| g.is_some()).unwrap_or(true) {
-                    break;
-                }
-                match hash_file(&jobs[i].abs) {
-                    Ok(v) => {
-                        if let Ok(mut g) = out.lock() {
-                            g[i] = Some(v);
+            // 线程起不来（极端资源不足）或 worker panic 都不能让主循环无限等：
+            // 起不来直接置 error，worker 内 panic 用 catch_unwind 兜底置 error，主循环据此退出并回报，
+            // 而不是 done 永远差 1、error 一直 None → 发送卡在「扫描中」不动。
+            let spawned = builder.spawn_scoped(s, move || {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        if i >= total {
+                            break;
                         }
-                        done.fetch_add(1, Ordering::Relaxed);
-                        done_bytes.fetch_add(jobs[i].size, Ordering::Relaxed);
-                    }
-                    Err(e) => {
-                        if let Ok(mut g) = error.lock() {
-                            if g.is_none() {
-                                *g = Some(e);
+                        // 任意一个文件失败就够了，其余线程尽快退出，不再白读盘
+                        if error.lock().map(|g| g.is_some()).unwrap_or(true) {
+                            break;
+                        }
+                        match hash_file(&jobs[i].abs) {
+                            Ok(v) => {
+                                if let Ok(mut g) = out.lock() {
+                                    g[i] = Some(v);
+                                }
+                                done.fetch_add(1, Ordering::Relaxed);
+                                done_bytes.fetch_add(jobs[i].size, Ordering::Relaxed);
+                            }
+                            Err(e) => {
+                                if let Ok(mut g) = error.lock() {
+                                    if g.is_none() {
+                                        *g = Some(e);
+                                    }
+                                }
+                                break;
                             }
                         }
-                        break;
+                    }
+                }))
+                .map_err(|_| {
+                    if let Ok(mut g) = error.lock() {
+                        if g.is_none() {
+                            *g = Some(io::Error::other("哈希线程异常退出"));
+                        }
+                    }
+                });
+            });
+            if spawned.is_err() {
+                if let Ok(mut g) = error.lock() {
+                    if g.is_none() {
+                        *g = Some(io::Error::other("哈希线程创建失败"));
                     }
                 }
-            });
+            }
         }
         // 进度回调只能在主线程调用：FnMut 不是 Sync，不能跨线程共享；
-        // 这里轮流看一眼原子计数，间隔 150ms，界面上足够跟手又不浪费 CPU
+        // 这里轮流看一眼原子计数，间隔 150ms，界面上足够跟手又不浪费 CPU。
+        // 另加 300s 无进展兜底：任何 worker 静默死掉都能跳出，不再永久阻塞发送。
+        let mut last_done = 0usize;
+        let mut last_bytes = 0u64;
+        let mut last_progress = Instant::now();
         loop {
             let d = done.load(Ordering::Relaxed);
+            let b = done_bytes.load(Ordering::Relaxed);
             if let Some(cb) = on_file.as_mut() {
-                cb(d as u64, done_bytes.load(Ordering::Relaxed));
+                cb(d as u64, b);
             }
             if d >= total || error.lock().map(|g| g.is_some()).unwrap_or(true) {
+                break;
+            }
+            if d != last_done || b != last_bytes {
+                last_done = d;
+                last_bytes = b;
+                last_progress = Instant::now();
+            } else if last_progress.elapsed() > Duration::from_secs(300) {
+                if let Ok(mut g) = error.lock() {
+                    if g.is_none() {
+                        *g = Some(io::Error::other("哈希阶段长时间无进展，判定卡死"));
+                    }
+                }
                 break;
             }
             std::thread::sleep(Duration::from_millis(150));

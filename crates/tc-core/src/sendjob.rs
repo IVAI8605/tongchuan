@@ -49,7 +49,7 @@ pub fn start(state: Arc<DaemonState>, req: SendRequest) -> io::Result<()> {
     let paths_text = display_paths(&req.paths);
 
     // 同一时间只跑一个：上一场没结束时直接拒绝，避免两条进度互相覆盖
-    let mut slot = state.send_job.lock().expect("send_job poisoned");
+    let mut slot = state.send_job.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(job) = slot.as_ref() {
         if job.running() {
             return Err(io::Error::new(
@@ -64,7 +64,7 @@ pub fn start(state: Arc<DaemonState>, req: SendRequest) -> io::Result<()> {
         state
             .peers
             .lock()
-            .expect("peers poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .iter()
             .find(|p| p.addr == req.to || host_of(&p.addr) == host_of(&req.to))
             .map(|p| p.fingerprint.clone())
@@ -101,7 +101,28 @@ pub fn start(state: Arc<DaemonState>, req: SendRequest) -> io::Result<()> {
     drop(slot);
 
     let paths = req.paths.clone();
-    thread::spawn(move || run(state, req, paths, fingerprint));
+    let fail_state = Arc::clone(&state);
+    thread::spawn(move || {
+        // 后台线程任何 panic 都不能让任务永远停在 scanning/sending——否则 SendJob::running()
+        // 恒真，之后所有发送都被 WouldBlock 拒绝，直到重启 daemon。用 catch_unwind 兜底置 failed。
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            run(state, req, paths, fingerprint)
+        }));
+        if outcome.is_err() {
+            let mut slot = fail_state
+                .send_job
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(job) = slot.as_mut() {
+                if job.phase == "scanning" || job.phase == "sending" {
+                    job.phase = "failed".into();
+                    job.ok = false;
+                    job.reason = Some("发送线程异常退出".into());
+                    job.finished_at = Some(now_secs());
+                }
+            }
+        }
+    });
     Ok(())
 }
 
@@ -117,7 +138,7 @@ fn display_paths(paths: &[PathBuf]) -> String {
 
 fn run(state: Arc<DaemonState>, req: SendRequest, paths: Vec<PathBuf>, fingerprint: String) {
     let identity_dir = {
-        let cfg = state.config.lock().expect("config poisoned");
+        let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
         cfg.identity_dir.clone()
     };
     let result = (|| -> io::Result<crate::SendReport> {
@@ -164,7 +185,7 @@ fn run(state: Arc<DaemonState>, req: SendRequest, paths: Vec<PathBuf>, fingerpri
         )
     })();
 
-    let mut slot = state.send_job.lock().expect("send_job poisoned");
+    let mut slot = state.send_job.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(job) = slot.as_mut() {
         job.finished_at = Some(now_secs());
         match &result {
@@ -249,6 +270,18 @@ fn record_history(req: &SendRequest, result: &io::Result<crate::SendReport>) {
     }
 }
 
-fn host_of(addr: &str) -> &str {
-    addr.rsplit_once(':').map(|(h, _)| h).unwrap_or(addr)
+fn host_of(addr: &str) -> String {
+    // 正确剥离端口：IPv6 字面量是 `[fe80::1]:53318`，裸 IPv6 含多个冒号不能当 host:port 切分。
+    let host = if let Some(rest) = addr.strip_prefix('[') {
+        match rest.split_once(']') {
+            Some((h, _)) => h.to_string(),
+            None => rest.to_string(),
+        }
+    } else {
+        match addr.rsplit_once(':') {
+            Some((h, p)) if !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()) => h.to_string(),
+            _ => addr.to_string(),
+        }
+    };
+    host.trim().to_ascii_lowercase()
 }

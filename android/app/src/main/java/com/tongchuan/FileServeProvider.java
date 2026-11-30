@@ -44,6 +44,20 @@ public class FileServeProvider extends ContentProvider {
         return seg == null ? "" : Uri.decode(seg);
     }
 
+    /**
+     * 判断 f 是否真的在 base 目录内。用 canonical 路径 + 目录分隔符比较，
+     * 避免 `局域网通传2/…` 这种同前缀的兄弟目录被 startsWith 误判为「在接收目录内」。
+     */
+    private static boolean within(File base, File f) {
+        try {
+            String bp = base.getCanonicalPath();
+            String fp = f.getCanonicalPath();
+            return fp.equals(bp) || fp.startsWith(bp + File.separator);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     @Override
     public boolean onCreate() {
         return true;
@@ -60,7 +74,7 @@ public class FileServeProvider extends ContentProvider {
         }
         File base = Dest.current(getContext()).getAbsoluteFile();
         File f = new File(path).getAbsoluteFile();
-        if (!f.getPath().startsWith(base.getPath())) {
+        if (!within(base, f)) {
             // 只认接收目录内的文件；越界一律拒绝，不给出任何信息
             throw new FileNotFoundException("不在接收目录内");
         }
@@ -99,7 +113,7 @@ public class FileServeProvider extends ContentProvider {
         }
         File base = Dest.current(getContext()).getAbsoluteFile();
         File f = new File(path).getAbsoluteFile();
-        if (!f.getPath().startsWith(base.getPath())) {
+        if (!within(base, f)) {
             return null;
         }
         String[] cols = projection != null && projection.length > 0

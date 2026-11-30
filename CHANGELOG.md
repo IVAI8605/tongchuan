@@ -3,6 +3,20 @@
 > 面向使用者的变更记录。时间用 24 小时制、精确到分钟，同一版本只保留一条。
 > 早期开发历史与逐次验证台账保留在私有归档仓库，本文件只保留结论性内容。
 
+## 未发版 · 质量修复批次 — 2026-11-30
+
+> 分模块代码审查后的一批修复，尚未定版号（按项目约定不按每次改动升版）。协议仍 `0.20`。
+
+- 修复（核心 · 数据安全）：同一场传输两文件落到同一路径会共用 `.tcpart` 互写 → ACK 前拒绝；`flush` 不再把校验失败/中断的任务当完成删除；`config.toml` 与待发队列任务改临时文件+rename 原子写。
+- 修复（核心 · 退出码/AI）：`send`/`resend`/`recv` 在对端校验失败或中断时改为非 0 退出；`recv` 未校验也非 0。
+- 修复（核心 · 安全）：identity 私钥落盘 0600、身份目录 0700、身份半损坏不再静默换证书；路径校验加 canonical 防预置符号链接越界；管理页登录限流、密码≥8 位、`/api/send` 受 browse_roots 约束且禁发身份目录、请求行/头限长、并发连接上限。
+- 修复（核心 · 健壮性）：ACK 后落盘失败改在 ACK 前以 Busy 表明；单会话等数据连接加超时；哈希线程/发送线程异常退出不再永久挂死；trust.jsonl 拒绝记录按指纹节流；IPv6 地址匹配修正；配对 `url_decode` 不再 panic（补回归用例）。
+- 修复（Android · 真机验证）：**修正 Android 8.1 上 `Environment.isExternalStorageManager()` 的 NoSuchMethodError 启动崩溃**；`SendService` 并发启动补 startForeground、onDestroy 复位；截图发送先判运行中；FileServeProvider 前缀越界；copyToCache 残留 .partial；主线程 IO 移后台、生命周期回调清理；引导不再覆盖用户停止常驻。
+- 修复（fpk · 脚本）：卸载前把 identity/config/queue 备份到 `@appshare`（平台会删 @appdata）；`main.sh` 改用户配置前先留 `.bak`。
+- 修复（Windows · 源码，待 Windows 构建验证）：`config_destination` 同时剥单引号；右键菜单校验并清洗局域网公告内容。
+- 新增文档 [质量评估：为何反复出 bug](docs/2026-11-30_质量评估-为何反复出bug.md)。
+- 验证：NAS `cargo test --workspace` 全绿（176 项）；Android release 出包并装真机华为 DUB-AL00（Android 8.1）通过启动/引导/常驻监听 28718/NAS→手机端到端发送 `verdict=OK` 落盘。
+
 ## v1.5.1 — 2026-11-30 00:40
 
 > 1.5.0 发布后的 bug 修复批次；三端已重出并通过真机验收，已提交并打 tag `v1.5.1`，GitHub Release 已发布。
@@ -15,7 +29,7 @@
 - 修复（飞牛 · 状态输出）：`main.sh report` 和启动健康检查改读 `config.toml` 的实际端口，不再固定显示 28718/28719；状态里多一行旧版发现端口说明。
 - 文档/合规：管理页隐私声明、README、fpk manifest 与安装向导同步说明额外监听 `53318` 仅用于发现；接收文件只写接收目录，配置/日志/身份只写应用数据目录。
 - 已验证：NAS `cargo test --workspace` 全绿（94 + 5 + 13 + 15 + 8 + 4 + 20 + 8 + 7）；新增双端口公告/回执单测 3 条全过；NAS 1.5.1 fpk 安装成功，`appcenter-cli list` 显示 `1.5.1 running`，`bin/tc --version` 为 `1.5.1`，原配置与身份保留，TCP/UDP `28718`、TCP `28719`、UDP `53318` 监听，管理页 HTTP 200；Windows 静默覆盖安装退出码 0，已装 `bin\tc.exe --version` 为 `1.5.1`，桌面壳 `FileVersion=1.5.1`，打开「通传 · 管理」登录页正常，daemon 的 `28718`/`28719`/`53318` 端口均绑定；Android 真机 V2551A（Android 16）覆盖安装 1.5.1 APK（versionCode 10501），设置页显示「局域网通传 v1.5.1」，常驻接收中，发现列表同时出现 `通传NAS 192.168.95.100:28718` 与 `通传PC 192.168.95.16:28718`。
-- 文档：新增 [飞牛 CLI 安装未签名 FPK 实测（1.5.1）](docs/2026-11-30_飞牛CLI安装未签名FPK实测.md)，记录 `trim-cli` 的 10236 与 NAS 本机 `appcenter-cli` 在卸载后接受未签名包风险、完成本地安装的完整步骤。
+- 文档：新增 [飞牛 CLI 安装未签名 FPK 实测（1.5.1）](docs/2026-11-30_飞牛CLI安装未签名FPK实测.md)，记录 `trim-cli` 的 `10236`（实为 `ErrCodeInstalledException`，即已安装）、卸载后走 HTTP 仍报 `10900` 任务失败的坑，以及 NAS 本机 `appcenter-cli` 在卸载后接受未签名包风险、完成本地安装的完整步骤。
 - 版本：`1.5.1`；协议仍 `0.20`。
 
 ## v1.5.0 — 2026-11-28 22:10

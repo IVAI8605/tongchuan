@@ -3,6 +3,7 @@ package com.tongchuan;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Environment;
 import android.provider.DocumentsContract;
 
@@ -47,7 +48,10 @@ public final class Dest {
      * 这里不用 SAF：Rust 侧全程按真实路径写，SAF 的树 URI 还得额外做一层 fd 适配。
      */
     public static File defaultDir(Context ctx) {
-        if (Environment.isExternalStorageManager()) {
+        // isExternalStorageManager 是 API 30(R) 才有的方法；minSdk 26 的低版本设备直接调用会
+        // NoSuchMethodError 崩在 onCreate（真机 Android 8.1 实测）。低版本没有「所有文件访问」
+        // 这个概念，直接退回应用外部私有目录。
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager()) {
             File pub = new File(Environment.getExternalStoragePublicDirectory(
                     Environment.DIRECTORY_DOWNLOADS), DEFAULT_DIR_NAME);
             if (pub.isDirectory() || pub.mkdirs()) {
@@ -180,6 +184,7 @@ public final class Dest {
      * 与其让「选择文件」永远报错，不如复制后发送——代价是占一份缓存。
      */
     private static String copyToCache(Context ctx, Uri uri) {
+        File tmp = null;
         try {
             String name = queryDisplayName(ctx, uri);
             // v0.13.1：缓存路径要带上来源文件夹名。发送端按「父目录名」生成落点根目录，
@@ -191,7 +196,7 @@ public final class Dest {
             // v0.13.1：目标名不能用固定原名。重复选同一个文件时目标已存在，renameTo 会失败，
             // 旧实现直接返回 null，表现为「选中的某项无法定位」（真机实测踩到）。
             File out = uniqueFile(dir, name);
-            File tmp = new File(dir, out.getName() + ".partial");
+            tmp = new File(dir, out.getName() + ".partial");
             long copied = 0;
             try (java.io.InputStream in = ctx.getContentResolver().openInputStream(uri);
                  java.io.OutputStream os = new java.io.FileOutputStream(tmp)) {
@@ -210,9 +215,22 @@ public final class Dest {
                 }
             }
             // 复制完成后改名成正式文件名；先写 .partial 是为了让半截文件一眼可辨
-            return tmp.renameTo(out) && out.isFile() ? out.getAbsolutePath() : null;
+            if (tmp.renameTo(out) && out.isFile()) {
+                tmp = null; // 已成功改名，不能再删
+                return out.getAbsolutePath();
+            }
+            return null;
         } catch (Exception e) {
             return null;
+        } finally {
+            // 失败/超限/异常时清掉 .partial，避免 cache/tc-pick 长期累积半截文件。
+            if (tmp != null) {
+                try {
+                    //noinspection ResultOfMethodCallIgnored
+                    tmp.delete();
+                } catch (Exception ignored) {
+                }
+            }
         }
     }
 
@@ -411,7 +429,9 @@ public final class Dest {
 
     /** 「所有文件访问」是否已授权；没授权时只能写应用私有目录。 */
     public static boolean hasAllFilesAccess() {
-        return Environment.isExternalStorageManager();
+        // API 30 以下没有「所有文件访问」；直接调用会 NoSuchMethodError 崩，返回 false 即可。
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                && Environment.isExternalStorageManager();
     }
 
     private static SharedPreferences prefs(Context ctx) {

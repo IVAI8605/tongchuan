@@ -10,6 +10,7 @@ use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
@@ -522,17 +523,34 @@ pub fn serve(
     let limit = Arc::new(RateLimit {
         hits: Mutex::new(Vec::new()),
     });
+    // 登录单独限流：与写设置/发送分开计数，避免爆破登录把正常操作也一起限死。
+    let auth_limit = Arc::new(RateLimit {
+        hits: Mutex::new(Vec::new()),
+    });
+    // 并发连接上限：每连接一线程，未鉴权即可建连，必须设上限防止线程/内存被耗尽。
+    const MAX_CONN: usize = 128;
+    let active = Arc::new(AtomicUsize::new(0));
     for incoming in listener.incoming() {
         match incoming {
             Ok(stream) => {
+                if active.fetch_add(1, AtomicOrdering::Relaxed) >= MAX_CONN {
+                    active.fetch_sub(1, AtomicOrdering::Relaxed);
+                    // 超限直接丢弃这条连接（不发响应），把资源留给已有连接
+                    drop(stream);
+                    state.log("warn", "管理页并发连接超限，已丢弃新连接");
+                    continue;
+                }
                 let st = state.clone();
                 let fp = fingerprint.clone();
                 let lim = limit.clone();
+                let alim = auth_limit.clone();
                 let au = auth.clone();
+                let act = active.clone();
                 thread::spawn(move || {
-                    if let Err(e) = handle(stream, &st, &fp, &lim, &au) {
+                    if let Err(e) = handle(stream, &st, &fp, &lim, &alim, &au) {
                         st.log("warn", &format!("管理页连接异常: {e}"));
                     }
+                    act.fetch_sub(1, AtomicOrdering::Relaxed);
                 });
             }
             Err(e) => state.log("warn", &format!("管理页 accept 失败: {e}")),
@@ -546,12 +564,24 @@ fn handle(
     state: &Arc<DaemonState>,
     fingerprint: &str,
     limit: &RateLimit,
+    auth_limit: &RateLimit,
     auth: &WebAuth,
 ) -> io::Result<()> {
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut first = String::new();
     if reader.read_line(&mut first)? == 0 {
         return Ok(());
+    }
+    // 请求行/头部限长：未鉴权即可建连，无上限的话超长请求行或海量头部能把内存吃爆。
+    const MAX_HEADER_BYTES: usize = 16 * 1024;
+    if first.len() > MAX_HEADER_BYTES {
+        return write_response(
+            &mut stream,
+            400,
+            "text/plain",
+            &b"request line too long\n"[..],
+            None,
+        );
     }
     let mut parts = first.trim_end().split_whitespace();
     let method = parts.next().unwrap_or("GET").to_string();
@@ -562,10 +592,21 @@ fn handle(
     };
 
     let mut headers: HashMap<String, String> = HashMap::new();
+    let mut header_bytes = 0usize;
     loop {
         let mut line = String::new();
         if reader.read_line(&mut line)? == 0 || line == "\r\n" || line == "\n" {
             break;
+        }
+        header_bytes += line.len();
+        if header_bytes > MAX_HEADER_BYTES || headers.len() > 100 {
+            return write_response(
+                &mut stream,
+                400,
+                "text/plain",
+                &b"headers too large\n"[..],
+                None,
+            );
         }
         if let Some((k, v)) = line.split_once(':') {
             headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
@@ -588,7 +629,7 @@ fn handle(
         return handle_setup(stream, state, auth, &body, peer);
     }
     if method == "POST" && path == "/api/login" {
-        return handle_login(stream, state, auth, &body);
+        return handle_login(stream, state, auth, auth_limit, &body);
     }
 
     let authed = auth.session_valid(&headers);
@@ -644,12 +685,12 @@ fn handle_setup(
         );
     }
     let pw = extract_password(body);
-    if pw.trim().len() < 4 {
+    if pw.trim().len() < 8 {
         return write_response(
             &mut stream,
             400,
             "application/json",
-            r#"{"ok":false,"reason":"密码至少 4 位"}"#.as_bytes(),
+            r#"{"ok":false,"reason":"密码至少 8 位"}"#.as_bytes(),
             None,
         );
     }
@@ -673,8 +714,20 @@ fn handle_login(
     mut stream: TcpStream,
     state: &Arc<DaemonState>,
     auth: &WebAuth,
+    limit: &RateLimit,
     body: &[u8],
 ) -> io::Result<()> {
+    // 登录限流：密码爆破的第一道闸。按来源速率限制（10 次/分钟），超限直接 429。
+    if !limit.allow() {
+        state.log("warn", "管理页登录被限流");
+        return write_response(
+            &mut stream,
+            429,
+            "application/json",
+            r#"{"ok":false,"reason":"尝试过于频繁，请稍后再试"}"#.as_bytes(),
+            None,
+        );
+    }
     if !auth.pwd_is_set() {
         return write_response(
             &mut stream,
@@ -835,6 +888,32 @@ fn route(
             // v1.4.1：支持一次发多个路径（桌面端把拖入的文件/目录合成一批）。
             // 新页面传 `paths` 数组；老脚本只传单个 `path`，两者都收，语义一致。
             let paths = send_paths_from(&v);
+            // 安全闸：/api/send 不能变成「发送任意本机文件」的通道。每个源路径必须在
+            // 配置的 browse_roots 内（若配置了），且绝不能落在身份目录（私钥 / manage.pwd / 信任表）下。
+            {
+                let (roots, ident_dir) = {
+                    let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
+                    (cfg.browse_roots.clone(), cfg.identity_dir.clone())
+                };
+                let ident_canon = ident_dir.canonicalize().unwrap_or_else(|_| ident_dir.clone());
+                for p in &paths {
+                    let canon = p.canonicalize().unwrap_or_else(|_| p.clone());
+                    if canon.starts_with(&ident_canon) {
+                        return (
+                            403,
+                            "text/plain",
+                            b"forbidden: identity dir is not sendable\n".to_vec(),
+                        );
+                    }
+                    if !roots.is_empty() && !within_roots(p, &roots) {
+                        return (
+                            403,
+                            "text/plain",
+                            b"forbidden: path outside browse_roots\n".to_vec(),
+                        );
+                    }
+                }
+            }
             let path = match paths.len() {
                 0 => String::new(),
                 1 => paths[0].display().to_string(),
@@ -1414,7 +1493,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let auth = WebAuth::new(&dir);
         let (st, _) = fixture("setup-peer");
-        let body = br#"{"password":"hunter2"}"#;
+        let body = br#"{"password":"pass123456"}"#;
 
         // 非本地对端：即使尚未设置密码也必须拒绝，且密码不能被设上
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();

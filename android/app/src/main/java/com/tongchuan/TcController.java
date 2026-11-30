@@ -151,6 +151,14 @@ public class TcController {
     public void onGuideFinished() {
         if (!guideGatePending) return;
         guideGatePending = false;
+        // 只有「用户从未手动设置过常驻意图」时才自动拉起。升级到带新引导的版本时，
+        // 若用户此前点过「停止常驻接收」，不能被引导结束悄悄覆盖成开启。
+        boolean everSet = activity
+                .getSharedPreferences(BootReceiver.PREFS, Activity.MODE_PRIVATE)
+                .contains(BootReceiver.KEY_WANT);
+        if (everSet && !wantRunning()) {
+            return;
+        }
         autoKeepAlive();
     }
 
@@ -179,14 +187,27 @@ public class TcController {
     /** 一次性把各页状态都刷到最新（onResume 与「刷新状态」共用）。 */
     public void refreshAll() {
         refresh();
-        refreshTrust();
-        refreshRecent();
-        refreshSendHistory();
+        // 信任库读取(JNI)、接收目录递归扫描、发送历史读文件都可能耗时，
+        // 放主线程会让文件多/trust.jsonl 大时卡顿甚至 ANR；放到后台线程跑，
+        // 这些方法只写 Compose 快照状态与 SharedPreferences，不碰 Activity UI，后台执行安全。
+        new Thread(() -> {
+            try {
+                refreshTrust();
+                refreshRecent();
+                refreshSendHistory();
+            } catch (Exception ignored) {
+            }
+        }, "tc-refresh").start();
     }
 
     public void onPause() {
-        // 界面不在前台就别再刷了，省电也避免持有 Activity 引用
-        uiTick.removeCallbacks(recvTick);
+        // 界面不在前台就别再刷了，省电也避免持有 Activity 引用；
+        // 连同 waitRecvState 的延迟 tick 一起清掉，避免旋屏/退出后对旧 Activity 回调与刷 JNI。
+        uiTick.removeCallbacksAndMessages(null);
+    }
+
+    public void onDestroy() {
+        uiTick.removeCallbacksAndMessages(null);
     }
 
     /**

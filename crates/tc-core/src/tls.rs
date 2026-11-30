@@ -27,22 +27,77 @@ pub struct Identity {
     pub fingerprint: [u8; 32],
 }
 
+/// 原子写：先写同目录临时文件再 rename，避免崩溃留下半截文件却仍“存在”。
+fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("identity");
+    let tmp = path.with_file_name(format!(".{name}.tmp-{}", std::process::id()));
+    fs::write(&tmp, bytes)?;
+    match fs::rename(&tmp, path) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            let _ = fs::remove_file(&tmp);
+            Err(e)
+        }
+    }
+}
+
+/// 收紧身份文件的权限：私钥 0600、证书 0644、身份目录 0700（仅 unix；Windows 无此语义，跳过）。
+fn harden_identity_files(dir: &Path, cert_path: &Path, key_path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // 目录 0700：防止别人读取/替换其中的身份文件
+        let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+        // 私钥 0600：最关键的一项，必须可写可读但不对组/其他开放
+        fs::set_permissions(key_path, fs::Permissions::from_mode(0o600))?;
+        // 证书本身公开，0644 即可
+        let _ = fs::set_permissions(cert_path, fs::Permissions::from_mode(0o644));
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (dir, cert_path, key_path);
+    }
+    Ok(())
+}
+
 impl Identity {
     pub fn load_or_create(dir: &Path) -> io::Result<Self> {
         fs::create_dir_all(dir)?;
         let cert_path = dir.join(CERT_FILE);
         let key_path = dir.join(KEY_FILE);
-        let (cert_der, key_der) = if cert_path.exists() && key_path.exists() {
-            (fs::read(&cert_path)?, fs::read(&key_path)?)
-        } else {
-            let CertifiedKey { cert, key_pair } =
-                generate_simple_self_signed(vec!["localhost".into()])
-                    .map_err(|e| io::Error::other(e.to_string()))?;
-            let c = cert.der().to_vec();
-            let k = key_pair.serialize_der();
-            fs::write(&cert_path, &c)?;
-            fs::write(&key_path, &k)?;
-            (c, k)
+        let (cert_der, key_der) = match (cert_path.exists(), key_path.exists()) {
+            (true, true) => (fs::read(&cert_path)?, fs::read(&key_path)?),
+            (false, false) => {
+                let CertifiedKey { cert, key_pair } =
+                    generate_simple_self_signed(vec!["localhost".into()])
+                        .map_err(|e| io::Error::other(e.to_string()))?;
+                let c = cert.der().to_vec();
+                let k = key_pair.serialize_der();
+                // 原子落盘：先写临时文件再 rename，避免崩溃时留下半截 key/cer 却仍“存在”。
+                write_atomic(&cert_path, &c)?;
+                write_atomic(&key_path, &k)?;
+                // 私钥必须只有本人可读：默认 umask 022 会落成 0644，NAS 上其它本地用户可读，
+                // 拿到私钥+公开证书即可冒充本机 TLS 身份（对已信任设备做中间人）。对照 manage.pwd 的 0600。
+                harden_identity_files(dir, &cert_path, &key_path)?;
+                (c, k)
+            }
+            // 只有一个存在 = 身份半损坏。绝不能静默重新生成：那会换掉指纹，
+            // 所有按旧指纹 pin/信任的对端全部认不出本机（表现为「突然谁都不认识本机」）。
+            // 明确报错，让用户从备份恢复或显式删除两个文件后重建。
+            (true, false) => {
+                return Err(io::Error::other(format!(
+                    "身份不完整：{} 存在但 {} 缺失；为避免指纹变化，拒绝自动重建。请从备份恢复，或同时删除两个文件后重新生成",
+                    cert_path.display(),
+                    key_path.display()
+                )))
+            }
+            (false, true) => {
+                return Err(io::Error::other(format!(
+                    "身份不完整：{} 存在但 {} 缺失；为避免指纹变化，拒绝自动重建。请从备份恢复，或同时删除两个文件后重新生成",
+                    key_path.display(),
+                    cert_path.display()
+                )))
+            }
         };
         Ok(Self {
             fingerprint: *blake3::hash(&cert_der).as_bytes(),

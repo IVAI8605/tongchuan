@@ -362,9 +362,11 @@ fn url_decode(s: &str) -> String {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
+        // 全程按字节处理，绝不在 &str 上做字节下标切片：`%` 后紧跟多字节 UTF-8 字符时，
+        // `&s[i+1..i+3]` 会切在字符中间直接 panic。这里只认 ASCII 十六进制位。
         if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
-                out.push(v);
+            if let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
                 i += 3;
                 continue;
             }
@@ -373,6 +375,16 @@ fn url_decode(s: &str) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&out).to_string()
+}
+
+/// ASCII 十六进制位转数值；非十六进制返回 None（`%zz` 这种就原样保留百分号）。
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
 }
 
 /// 把二维码渲染成 SVG（管理页用）。Android 侧另有 zxing 出自己的位图，
@@ -428,6 +440,15 @@ mod tests {
             name: "朋友的手机".into(),
             platform: "android".into(),
         }
+    }
+
+    #[test]
+    fn url_decode_does_not_panic_on_multibyte_after_percent() {
+        // '%' 后跟多字节 UTF-8 字符时，旧实现用 &str 字节下标切片会 panic；现在按字节处理
+        assert_eq!(url_decode("%中"), "%中");
+        assert_eq!(url_decode("%zz"), "%zz");
+        assert_eq!(url_decode("a%20b"), "a b");
+        assert_eq!(url_decode("%E4%B8%AD"), "中");
     }
 
     #[test]

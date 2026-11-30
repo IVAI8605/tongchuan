@@ -74,6 +74,26 @@ pub fn ensure_within(base: &Path, rel: &Path) -> Result<PathBuf, String> {
     if !joined.starts_with(base) {
         return Err(format!("path escapes destination: {rel:?}"));
     }
+    // 符号链接防护：词法前缀只能挡住 `../`，挡不住接收根目录下预置的符号链接
+    // （例如 `dest/photos -> /etc`，路径 `photos/x` 词法上仍在 dest 下，但落盘会写到 /etc）。
+    // 这里把 base 和 joined 最近存在的祖先都解析成真实路径，再确认真实路径没有跳出 base。
+    if let Ok(canon_base) = base.canonicalize() {
+        let mut probe: PathBuf = joined.clone();
+        let real = loop {
+            match probe.canonicalize() {
+                Ok(cp) => break Some(cp),
+                Err(_) => match probe.parent() {
+                    Some(p) if !p.as_os_str().is_empty() => probe = p.to_path_buf(),
+                    _ => break None,
+                },
+            }
+        };
+        if let Some(real) = real {
+            if !real.starts_with(&canon_base) {
+                return Err(format!("path escapes destination via symlink: {rel:?}"));
+            }
+        }
+    }
     Ok(joined)
 }
 
@@ -110,6 +130,25 @@ mod tests {
             sanitize_relative("./a/./b.txt").unwrap(),
             PathBuf::from("a/b.txt")
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_inside_destination_is_rejected() {
+        use std::os::unix::fs::symlink;
+        let base = std::env::temp_dir().join(format!("tc-pathsafe-symlink-{}", std::process::id()));
+        let outside = std::env::temp_dir().join(format!("tc-pathsafe-out-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::remove_dir_all(&outside);
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        // base/link -> outside：词法上 base/link/x 在 base 内，真实路径却跑出 base
+        symlink(&outside, base.join("link")).unwrap();
+        assert!(ensure_within(&base, Path::new("link/x.txt")).is_err());
+        // 正常子路径仍通过
+        assert!(ensure_within(&base, Path::new("ok/x.txt")).is_ok());
+        let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::remove_dir_all(&outside);
     }
 
     #[test]

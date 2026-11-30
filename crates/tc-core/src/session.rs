@@ -682,6 +682,21 @@ fn plan_layout(
         part_paths.push(PathBuf::from(format!("{}.tcpart", final_path.to_string_lossy())));
         final_paths.push(final_path);
     }
+    // 同一场会话里两个文件映射到同一个最终路径（例如两个同名源根、或同时选了目录和它里面的文件），
+    // 会让它们共用同一个 .tcpart、各开一个 fd 并发写同一偏移互相覆盖，收尾第一个 finalize 把
+    // .tcpart 改名走、第二个报 NotFound，最终整场 VerifyFail——合法输入被写坏。这里在回 ACK 前
+    // 就明确拒绝，由上层回 Busy 说明原因，而不是把文件静默写坏。
+    {
+        let mut seen: HashSet<&Path> = HashSet::new();
+        for p in &final_paths {
+            if !seen.insert(p.as_path()) {
+                return Err(io_err(format!(
+                    "duplicate destination path in one transfer: {}（两个源文件会落到同一位置，请在源端改名或分开传）",
+                    p.display()
+                )));
+            }
+        }
+    }
     Ok(Layout {
         dirs,
         part_paths,
@@ -1823,7 +1838,9 @@ impl DataConn for AcceptNext<'_> {
         let want = streams.max(1) as usize;
         let mut got = Vec::with_capacity(want);
         while got.len() < want {
-            let mut stream = self.accepter.accept()?;
+            let mut stream = self
+                .accepter
+                .accept_timeout(Duration::from_secs(DATA_WAIT_SECS))?;
             let first = match read_message::<_, Control>(&mut stream) {
                 Ok(c) => c,
                 // 连上就断、或一上来就发脏数据：丢掉这一条，不能因为路人毁掉正在谈的会话
@@ -2279,7 +2296,6 @@ fn handle_session(
         .map(|(_, f)| f.id.clone())
         .collect();
     // v0.15：并行条数要在 ACK 里告诉发送端，所以先按「本次要传多少块」收敛一次。
-    // 这里只算总数，不打开任何文件；真正的缺块集合在 ACK 之后才逐文件读位图。
     let active_blocks: u64 = manifest
         .files
         .iter()
@@ -2288,6 +2304,65 @@ fn handle_session(
         .map(|(_, f)| f.block_count() as u64)
         .sum();
     let streams = effective_streams(streams, &peer_caps, active_blocks, max_blocks);
+
+    // 先准备落点目录和每个文件的 .tcpart/.map，再回 MANIFEST_ACK。
+    // 这样「磁盘满 / 无写权限 / 残留 .tcpart 尺寸对不上」这类落盘错误能在 ACK 之前
+    // 以 Busy 明确告知发送端；否则 ACK 之后才失败，发送端只看到数据连接 EOF，
+    // 会当成网络抖动退避重试十几分钟，用户永远等不到真正原因。
+    if let Err(e) = store.make_dirs(&layout.dirs) {
+        let reason = format!("准备落点目录失败: {e}");
+        let _ = write_message(
+            ctrl,
+            &Control::Busy {
+                reason: reason.clone(),
+            },
+        );
+        return Err(io_err(reason));
+    }
+
+    // v0.15：每个文件一把锁。多流同时拉同一个大文件的不同块时，
+    // 同文件的写盘与位图追加必须串行，不同文件之间互不阻塞。
+    let prepared = (|| -> io::Result<(HashMap<usize, Arc<Mutex<PartFile>>>, Vec<(u64, u32)>, u64)> {
+        let mut parts: HashMap<usize, Arc<Mutex<PartFile>>> = HashMap::new();
+        let mut requests: Vec<(u64, u32)> = Vec::new();
+        let mut resumed_blocks = 0u64;
+        for (i, f) in manifest.files.iter().enumerate() {
+            if skipped_set.contains(&i) {
+                continue;
+            }
+            // v0.22：单块小文件走懒创建——不在这里预建 .tcpart/.map，等收到那一块时再落盘，
+            // 避免「上万个小文件开局就各建两套空文件」的元数据风暴。多块文件仍走 open() 保留续传。
+            let mut part = if f.block_count() <= 1 {
+                store.prepare_part(&layout.part_paths[i], f)?
+            } else {
+                store.open_part(&layout.part_paths[i], f)?
+            };
+            let missing = part.missing();
+            resumed_blocks += f.block_count() as u64 - missing.len() as u64;
+            for b in missing {
+                requests.push((i as u64, b));
+            }
+            // v0.14：位图读进内存后立刻释放文件与位图句柄。
+            // 否则几千个小文件会在传输开始前就各占两个 fd，NAS 上直接 Too many open files。
+            part.close_handles();
+            parts.insert(i, Arc::new(Mutex::new(part)));
+        }
+        Ok((parts, requests, resumed_blocks))
+    })();
+    let (parts, requests, resumed_blocks) = match prepared {
+        Ok(v) => v,
+        Err(e) => {
+            let reason = format!("准备接收文件失败: {e}");
+            let _ = write_message(
+                ctrl,
+                &Control::Busy {
+                    reason: reason.clone(),
+                },
+            );
+            return Err(io_err(reason));
+        }
+    };
+
     write_message(
         ctrl,
         &Control::ManifestAck {
@@ -2297,35 +2372,6 @@ fn handle_session(
             streams,
         },
     )?;
-
-    store.make_dirs(&layout.dirs)?;
-
-    // v0.15：每个文件一把锁。多流同时拉同一个大文件的不同块时，
-    // 同文件的写盘与位图追加必须串行，不同文件之间互不阻塞。
-    let mut parts: HashMap<usize, Arc<Mutex<PartFile>>> = HashMap::new();
-    let mut requests: Vec<(u64, u32)> = Vec::new();
-    let mut resumed_blocks = 0u64;
-    for (i, f) in manifest.files.iter().enumerate() {
-        if skipped_set.contains(&i) {
-            continue;
-        }
-        // v0.22：单块小文件走懒创建——不在这里预建 .tcpart/.map，等收到那一块时再落盘，
-        // 避免「上万个小文件开局就各建两套空文件」的元数据风暴。多块文件仍走 open() 保留续传。
-        let mut part = if f.block_count() <= 1 {
-            store.prepare_part(&layout.part_paths[i], f)?
-        } else {
-            store.open_part(&layout.part_paths[i], f)?
-        };
-        let missing = part.missing();
-        resumed_blocks += f.block_count() as u64 - missing.len() as u64;
-        for b in missing {
-            requests.push((i as u64, b));
-        }
-        // v0.14：位图读进内存后立刻释放文件与位图句柄。
-        // 否则几千个小文件会在传输开始前就各占两个 fd，NAS 上直接 Too many open files。
-        part.close_handles();
-        parts.insert(i, Arc::new(Mutex::new(part)));
-    }
 
     // 数据通道在这里才取：之前必须先回 MANIFEST_ACK，发送端收到它才会开数据连接
     let conns = data_conn.take(&txn_id, streams)?;

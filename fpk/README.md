@@ -20,7 +20,8 @@ python3 fpk/build-fpk.py
 
 ## 安装 / 上架
 
-- **手动安装**：飞牛「应用中心 → 手动安装」上传 fpk；无签名的第三方 fpk 需在网页版 App Center 勾选「签名风险」确认后才能装。
+- **手动安装（网页）**：飞牛「应用中心 → 手动安装」上传 fpk；无签名的第三方 fpk 需在网页版 App Center 勾选「签名风险」确认后才能装（手机端 App 点确认会失败）。
+- **命令行安装（本机 root，可自动化）**：本机 `appcenter-cli install-fpk` 走「本地应用」通道，会打印 `Accepting package signature risk for local application [x].` 后安装未签名包。前提：App Center 的「手动安装」开关开着；**已装状态必须先卸载**；**卸载会删 `/vol1/@appdata/tongchuan`，必须先备份、装完恢复**。用共享脚本一条龙（备份→卸载→恢复→安装→启动→验证）：`AI/_tool/bin/fnos-fpk-install -n <fpk>` 预演、加 `-y` 执行（提权通道自动选：本机 docker 可用 + appcenter-cli 免密，可零密码；DSH 会话 NoNewPrivs=1 时用 `danger-full-access` 运行）。详见 [飞牛 CLI 安装未签名 FPK 实测](../docs/2026-11-30_飞牛CLI安装未签名FPK实测.md)。
 - **上架应用中心**：提交同一份 fpk；包内不写死任何私有卷路径，默认接收落点在共享文件夹 `tongchuan` 下，符合通用分发。
 
 ## 默认行为
@@ -31,7 +32,7 @@ python3 fpk/build-fpk.py
 - **权限最小化**：`config/resource` 只声明共享文件夹 `tongchuan`；只监听传输 `28718` 与管理页 `28719` 两个主端口，另监听旧版发现端口 `53318` 仅用于兼容未升级设备；接收文件只写共享文件夹下的落点，配置/日志/身份只写应用数据目录；不读其他应用数据、不扫描 NAS 其他目录、文件不经过云端。manifest 描述与安装向导第一步都有同一份权限说明。
 - **管理页**：`http://<NAS>:28719/`，**首次打开设置管理密码，之后密码登录**（`/api/health` 匿名）。
 - **安全默认开启**（`trust_mode=closed`）：陌生设备首次发送需在管理页生成二维码配对或手动批准，**不免鉴权**（上架要求）。安装向导可选「宽松模式」（`open`，同网段发现即传，仅自用）。
-- **卸载不删数据**：`uninstall_callback` 只提示数据位置，身份 / 信任 / 已收文件都保留，重装可继续用。
+- **卸载与数据**：`uninstall_callback` 本身只提示数据位置、不删数据；但**实测 `appcenter-cli uninstall` 会把 `/vol1/@appdata/tongchuan` 整个删掉**（身份/信任/队列都在里面），所以命令行重装必须先备份、装完恢复（`fnos-fpk-install` 已内置）；`@appshare/tongchuan` 里的接收文件不跟着删。
 
 ## 包结构（照 fnOS fpk 规范）
 

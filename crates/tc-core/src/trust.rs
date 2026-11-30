@@ -58,6 +58,10 @@ struct Inner {
 pub struct TrustStore {
     path: PathBuf,
     inner: Mutex<Inner>,
+    /// 每个指纹最近一次「落盘」denied 的时间。未信任设备可反复触发拒绝，
+    /// 若每次都追加一行，trust.jsonl 会被刷到很大；这里按指纹做落盘节流，
+    /// 内存里的「待确认」列表仍每次更新，只是不再无脑写盘。
+    denied_throttle: Mutex<BTreeMap<String, i64>>,
 }
 
 impl TrustStore {
@@ -71,6 +75,7 @@ impl TrustStore {
                 stamp: None,
                 bad_lines: 0,
             }),
+            denied_throttle: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -128,18 +133,38 @@ impl TrustStore {
         note: &str,
     ) -> io::Result<()> {
         let fp = normalize_fp(fp)?;
-        let mut g = self.inner.lock().expect("trust poisoned");
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         self.reload_locked(&mut g)?;
         let ev = TrustEvent {
             ts: now_secs(),
             op: "denied".into(),
-            fp,
+            fp: fp.clone(),
             alias: String::new(),
             name: name.to_string(),
             platform: platform.to_string(),
             by: "gate".into(),
             note: note.to_string(),
         };
+        // 落盘节流：同一指纹 5 分钟内只写一行，避免未信任设备反复重试把 trust.jsonl 刷爆。
+        // 内存里的「待确认」仍每次更新，展示不受影响。
+        let now = ev.ts;
+        let should_append = {
+            let mut thr = self
+                .denied_throttle
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            match thr.get(&fp) {
+                Some(&t) if now.saturating_sub(t) < 300 => false,
+                _ => {
+                    thr.insert(fp.clone(), now);
+                    true
+                }
+            }
+        };
+        if !should_append {
+            g.denied.insert(fp, ev);
+            return Ok(());
+        }
         append_line(&self.path, &ev)?;
         force_reload(&self.path, &mut g)
     }

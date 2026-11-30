@@ -55,6 +55,10 @@ public final class ScreenshotWatcher {
                     // 截图写入可能分几个事件，等文件稳定后再发；按绝对路径去重，
                     // 避免同时监听 Screenshots 和它的父目录时把同一张图发两遍。
                     final String key = file.getAbsolutePath();
+                    // 常驻运行时 seen 会一直增长；超过阈值清一次，避免内存缓慢上涨。
+                    if (seen.size() > 2000) {
+                        seen.clear();
+                    }
                     if (!seen.add(key)) {
                         return;
                     }
@@ -110,6 +114,12 @@ public final class ScreenshotWatcher {
     }
 
     private static void send(Context ctx, File file) {
+        // 已有发送在跑时不要再起一个：并发 startForegroundService 会触发 SendService
+        // 的早退分支，处理不当会崩进程。这里先判，避免截屏赶上手动发送时闪退。
+        if (SendService.isRunning()) {
+            Log.i(TAG, "已有发送在进行，本次截图暂不发送 " + file.getName());
+            return;
+        }
         SharedPreferences p = ctx.getSharedPreferences(Dest.PREFS, Context.MODE_PRIVATE);
         String addr = p.getString("send_addr", "");
         String fp = p.getString("send_fp", "");

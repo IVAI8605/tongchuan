@@ -12,6 +12,15 @@ use std::sync::{Arc, Mutex};
 
 pub const LOG_WINDOW_SECS: i64 = 2 * 24 * 3600;
 
+/// 同目录下的临时文件名（带 pid，避免并发写撞车），用于「写临时文件 + rename」的原子替换。
+pub(crate) fn tmp_sibling(path: &Path) -> PathBuf {
+    let name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("config.toml");
+    path.with_file_name(format!(".{name}.tmp-{}", std::process::id()))
+}
+
 /// 日志级别与数值的对应：数值越大越啰嗦，写盘判据是「行的级别 <= 当前级别」。
 /// 只认这四个值，写错一律按 info 处理（见 DaemonState::new 的告警）。
 pub fn log_level_rank(level: &str) -> Option<u8> {
@@ -150,7 +159,17 @@ impl Config {
             fs::create_dir_all(p)?;
         }
         let text = toml::to_string_pretty(self).map_err(|e| io::Error::other(e.to_string()))?;
-        fs::write(path, text)
+        // 原子落盘：先写同目录临时文件再 rename 覆盖，避免断电/崩溃时留下半截 TOML，
+        // 让守护进程下次启动直接解析失败把自己锁死（load_or_create 不会重建已存在的坏配置）。
+        let tmp = tmp_sibling(path);
+        fs::write(&tmp, text.as_bytes())?;
+        match fs::rename(&tmp, path) {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                let _ = fs::remove_file(&tmp);
+                Err(e)
+            }
+        }
     }
 
     /// 落点必须在白名单内；这是 NAS 上防止「变成任意写盘入口」的关键一道闸。

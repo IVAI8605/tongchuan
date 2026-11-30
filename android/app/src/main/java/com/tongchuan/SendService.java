@@ -79,13 +79,31 @@ public class SendService extends Service {
     }
 
     @Override
+    public void onDestroy() {
+        // 兜底复位：服务被系统杀掉/异常收尾时 running 若残留 true，之后所有发送都会卡在
+        // 「上一批还在发送」，直到用户杀进程。正常结束路径也会走到这里，重复复位无害。
+        running = false;
+        try {
+            stopForeground(STOP_FOREGROUND_REMOVE);
+        } catch (Exception ignored) {
+        }
+        super.onDestroy();
+    }
+
+    @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent == null) {
             stopSelf();
             return START_NOT_STICKY;
         }
         if (running) {
-            // 同一时间只允许一批：两批并发会把进度快照互相覆盖，界面也说不清在传哪个
+            // 同一时间只允许一批：两批并发会把进度快照互相覆盖，界面也说不清在传哪个。
+            // 但这次是 startForegroundService 起的，必须在本回调里调用 startForeground，
+            // 否则系统 5 秒内收不到会抛 RemoteServiceException 把整个进程干掉（传输中途闪退）。
+            try {
+                startForeground(NOTICE_ID, build("正在发送…"));
+            } catch (Exception ignored) {
+            }
             return START_NOT_STICKY;
         }
         final String target = intent.getStringExtra("target");

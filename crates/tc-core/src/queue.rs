@@ -34,11 +34,18 @@ pub fn now_secs() -> i64 {
 pub fn save(dir: &Path, task: &QueuedTask) -> io::Result<PathBuf> {
     fs::create_dir_all(dir)?;
     let path = dir.join(format!("{}.json", task.id));
-    fs::write(
-        &path,
-        serde_json::to_vec_pretty(task).map_err(|e| io::Error::other(e.to_string()))?,
-    )?;
-    Ok(path)
+    let body = serde_json::to_vec_pretty(task).map_err(|e| io::Error::other(e.to_string()))?;
+    // 原子落盘：先写临时文件再 rename。直接 fs::write 时若掉电/被杀会留半截 JSON，
+    // pending() 会把它当损坏任务静默跳过——用户以为已入队、稍后会自动补发，实际永远不会补发。
+    let tmp = dir.join(format!(".{}.json.tmp-{}", task.id, std::process::id()));
+    fs::write(&tmp, &body)?;
+    match fs::rename(&tmp, &path) {
+        Ok(()) => Ok(path),
+        Err(e) => {
+            let _ = fs::remove_file(&tmp);
+            Err(e)
+        }
+    }
 }
 
 /// 只返回「未过期且未完成」的任务。过期和已完成的 JSON 都留在磁盘上。

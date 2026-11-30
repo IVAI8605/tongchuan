@@ -88,15 +88,18 @@ fi
 if [ -f "${CFG}" ]; then
     _l="$(sed -n 's/^listen[[:space:]]*=[[:space:]]*"\(.*\)"/\1/p' "${CFG}" 2>/dev/null | head -n1)"
     if [ "${_l}" = "0.0.0.0:53318" ]; then
+        cp -f "${CFG}" "${CFG}.bak-$(date +%Y%m%d-%H%M%S)" 2>/dev/null || true
         sed -i "s#^listen[[:space:]]*=.*#listen = \"0.0.0.0:${XFER_PORT}\"#" "${CFG}" 2>/dev/null \
             && echo "传输端口已从 53318 迁到 ${XFER_PORT}"
     fi
     _m="$(sed -n 's/^manage[[:space:]]*=[[:space:]]*"\(.*\)"/\1/p' "${CFG}" 2>/dev/null | head -n1)"
     if [ "${_m}" = "0.0.0.0:53319" ]; then
+        cp -f "${CFG}" "${CFG}.bak-$(date +%Y%m%d-%H%M%S)" 2>/dev/null || true
         sed -i "s#^manage[[:space:]]*=.*#manage = \"0.0.0.0:${WEB_PORT}\"#" "${CFG}" 2>/dev/null \
             && echo "管理页端口已从 53319 迁到 ${WEB_PORT}"
     fi
     if [ -s "${DATA_DIR}/.install-port" ]; then
+        cp -f "${CFG}" "${CFG}.bak-$(date +%Y%m%d-%H%M%S)" 2>/dev/null || true
         if sed -i "s#^listen[[:space:]]*=.*#listen = \"0.0.0.0:${XFER_PORT}\"#" "${CFG}" 2>/dev/null; then
             echo "已应用安装向导的传输端口: ${XFER_PORT}"
             mv -f "${DATA_DIR}/.install-port" "${DATA_DIR}/.install-port.done" 2>/dev/null || true
@@ -108,6 +111,7 @@ fi
 if [ -f "${CFG}" ]; then
     _cur="$(sed -n 's/^destination[[:space:]]*=[[:space:]]*"\(.*\)"/\1/p' "${CFG}" 2>/dev/null | head -n1)"
     if [ -n "${_cur}" ] && ! { mkdir -p "${_cur}" 2>/dev/null && [ -w "${_cur}" ]; }; then
+        cp -f "${CFG}" "${CFG}.bak-$(date +%Y%m%d-%H%M%S)" 2>/dev/null || true
         sed -i "s#^destination[[:space:]]*=.*#destination = \"${DEST}\"#; s#^allow[[:space:]]*=.*#allow = [\"${DEST}\"]\]#" "${CFG}" 2>/dev/null \
             && echo "旧落点不可写，已改到 ${DEST}"
     fi
@@ -118,6 +122,7 @@ if [ -s "${DATA_DIR}/.install-trust" ] && [ -f "${CFG}" ]; then
     _tm="$(head -n1 "${DATA_DIR}/.install-trust" 2>/dev/null | tr -d '\r' | sed 's/[[:space:]]*$//')"
     case "${_tm}" in
         open|closed)
+            cp -f "${CFG}" "${CFG}.bak-$(date +%Y%m%d-%H%M%S)" 2>/dev/null || true
             sed -i "s#^trust_mode[[:space:]]*=.*#trust_mode = \"${_tm}\"#" "${CFG}" 2>/dev/null \
                 && echo "已应用安装向导的信任模式: ${_tm}"
             mv -f "${DATA_DIR}/.install-trust" "${DATA_DIR}/.install-trust.done" 2>/dev/null || true
