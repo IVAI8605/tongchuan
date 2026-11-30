@@ -48,7 +48,7 @@ mod tests {
         assert_eq!(CliError::PeerRejected("x".into()).exit_code(), 3);
         assert_eq!(CliError::Config("x".into()).exit_code(), 4);
         assert_eq!(
-            CliError::Io(io::Error::new(io::ErrorKind::Other, "x")).exit_code(),
+            CliError::Io(io::Error::other("x")).exit_code(),
             1
         );
     }

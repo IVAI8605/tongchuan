@@ -193,11 +193,12 @@ public class TcController {
         new Thread(() -> {
             try {
                 refreshTrust();
-                refreshRecent();
+                refreshRecentNow();
                 refreshSendHistory();
             } catch (Exception ignored) {
             }
         }, "tc-refresh").start();
+        // 上面已整体丢到后台线程，这里不需要再额外包一层异步
     }
 
     public void onPause() {
@@ -1456,8 +1457,17 @@ public class TcController {
         return "发送失败：" + (r.isEmpty() ? "未知原因" : r);
     }
 
-    /** 列出接收目录里最近的文件（最多 20 条），点一下交给系统打开。 */
+    /**
+     * 列出接收目录里最近的文件（最多 20 条），点一下交给系统打开。
+     * 对外统一走后台线程：这个方法会被 Compose 点击、每秒 tick、onResume 调用，
+     * 而它要递归扫接收目录 + 读 SharedPreferences，放主线程文件多时会卡顿甚至 ANR。
+     */
     public void refreshRecent() {
+        refreshRecentAsync();
+    }
+
+    /** 真正的扫描实现（会阻塞，只在后台线程调用）。 */
+    private void refreshRecentNow() {
         // v0.12：先把「最近一次接收」的结果放在最上面
         String last = activity.getSharedPreferences(Dest.PREFS, Activity.MODE_PRIVATE)
                 .getString("last_recv", "");
@@ -1569,7 +1579,11 @@ public class TcController {
         if (f == null || !f.exists()) {
             // 接收目录被系统清理/用户挪走时，先别报「找不到应用」，直接刷新列表
             toast("文件已经不在接收目录里了，刷新一下列表看看");
-            refreshRecent();
+            refreshRecentAsync();
+            return;
+        }
+        if (isApk(f)) {
+            installApk(f);
             return;
         }
         Uri uri = FileServeProvider.uriFor(activity, f);
@@ -1587,6 +1601,45 @@ public class TcController {
             toast("没有能打开「" + f.getName() + "」的应用，可以先把文件移到「下载」再试");
         } catch (Exception e) {
             toast("打开失败：" + e.getMessage());
+        }
+    }
+
+    private static boolean isApk(File f) {
+        return f.getName().toLowerCase(java.util.Locale.ROOT).endsWith(".apk");
+    }
+
+    /**
+     * 安装接收目录里的 APK。
+     * 直接 ACTION_VIEW + application/vnd.android.package-archive 在多数机型上「点了没反应」：
+     *  ① Android 8+ 要求调用方声明 REQUEST_INSTALL_PACKAGES，否则安装器直接拒绝；
+     *  ② 用户还需在系统里为本应用打开「允许安装未知应用」，否则同样静默失败。
+     * 所以这里先查 canRequestPackageInstalls()，没有就跳系统授权页并说明，有才拉起安装器。
+     */
+    private void installApk(File f) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            if (!activity.getPackageManager().canRequestPackageInstalls()) {
+                toast("需要先允许「安装未知应用」，授权后回到这里再点一次");
+                try {
+                    Intent s = new Intent(
+                            android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Uri.parse("package:" + activity.getPackageName()));
+                    activity.startActivity(s);
+                } catch (Exception e) {
+                    toast("打不开授权页，请到 系统设置 → 应用 → 通传 → 安装未知应用 里手动打开");
+                }
+                return;
+            }
+        }
+        Uri uri = FileServeProvider.uriFor(activity, f);
+        Intent i = new Intent(Intent.ACTION_VIEW);
+        i.setDataAndType(uri, "application/vnd.android.package-archive");
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try {
+            activity.startActivity(i);
+        } catch (android.content.ActivityNotFoundException e) {
+            toast("系统没有可用的安装器，无法安装「" + f.getName() + "」");
+        } catch (Exception e) {
+            toast("安装失败：" + e.getMessage());
         }
     }
 
@@ -1765,7 +1818,29 @@ public class TcController {
         ui.setReceiveDirText(receiveDirText());
         // v0.17.1：状态刷新必须联动信任列表，否则被拒后的「待确认」要退出重进才出现。
         // 迁移到 Compose 时漏了这条，这里补回。
-        refreshTrust();
+        // refresh() 会在 recvTick（主线程每秒）里被调到，而 refreshTrust 要读 trust.jsonl，
+        // 所以这里只丢后台跑，主线程不做磁盘 IO。
+        refreshTrustAsync();
+    }
+
+    /** 后台刷新信任列表：读 trust.jsonl 是磁盘 IO，不能放在主线程/每秒 tick 里。 */
+    private void refreshTrustAsync() {
+        new Thread(() -> {
+            try {
+                refreshTrust();
+            } catch (Exception ignored) {
+            }
+        }, "tc-trust").start();
+    }
+
+    /** 后台刷新「最近接收」：要递归扫接收目录，文件多时主线程会卡顿甚至 ANR。 */
+    private void refreshRecentAsync() {
+        new Thread(() -> {
+            try {
+                refreshRecentNow();
+            } catch (Exception ignored) {
+            }
+        }, "tc-recent").start();
     }
 
     /**
@@ -1781,7 +1856,7 @@ public class TcController {
             boolean first = seenLastRecv == null;
             seenLastRecv = lr;
             if (!first && !lr.isEmpty()) {
-                refreshRecent();
+                refreshRecentAsync();
             }
         }
         if (!ReceiverService.isRunning()) {
@@ -1792,7 +1867,7 @@ public class TcController {
             // v1.4.1：接收刚结束就把列表刷新出来，不用等用户点通知回应用
             if (wasReceiving) {
                 wasReceiving = false;
-                refreshRecent();
+                refreshRecentAsync();
             }
             return;
         }
@@ -1811,7 +1886,7 @@ public class TcController {
                 wasReceiving = true;
             } else if (wasReceiving) {
                 wasReceiving = false;
-                refreshRecent();
+                refreshRecentAsync();
             }
             if (active) {
                 ui.setRecvProgress(o.optInt("percent", 0));

@@ -957,8 +957,7 @@ fn run(args: &[String]) -> Result<(), cli::error::CliError> {
                     // verdict 不是 OK 表示接收端校验失败/中断，文件没真正送达；
                     // 不能静默 exit 0（AI 与脚本靠退出码判成败）。交给上层按运行错误返回非 0。
                     if r.verdict != "OK" {
-                        return Err(cli::error::CliError::Io(io::Error::new(
-                            io::ErrorKind::Other,
+                        return Err(cli::error::CliError::Io(io::Error::other(
                             format!("发送未完成：verdict={}", r.verdict),
                         )));
                     }
@@ -1221,8 +1220,7 @@ fn run(args: &[String]) -> Result<(), cli::error::CliError> {
             )?;
             print_send(&r, args);
             if r.verdict != "OK" {
-                return Err(cli::error::CliError::Io(io::Error::new(
-                    io::ErrorKind::Other,
+                return Err(cli::error::CliError::Io(io::Error::other(
                     format!("重发未完成：verdict={}", r.verdict),
                 )));
             }
@@ -1313,8 +1311,7 @@ fn run(args: &[String]) -> Result<(), cli::error::CliError> {
             print_recv(&r, args);
             // 一次 recv 没传完（中途断线）或校验没过，都不算成功；退出码要能让脚本判断需续传。
             if r.interrupted || !r.verified {
-                return Err(cli::error::CliError::Io(io::Error::new(
-                    io::ErrorKind::Other,
+                return Err(cli::error::CliError::Io(io::Error::other(
                     format!(
                         "接收未完成：interrupted={} verified={}",
                         r.interrupted, r.verified
@@ -1618,16 +1615,26 @@ fn run(args: &[String]) -> Result<(), cli::error::CliError> {
                     ),
                 }
             });
+            // 「连续异常」按 60 秒窗口统计：偏离阈值后若安静过一阵，计数清零，
+            // 避免跑几天偶发几次 accept 错误累计到 20 就永久停接收（原来叫连续实为累计）。
             let mut consecutive_errors = 0u32;
+            let mut last_error_at: Option<std::time::Instant> = None;
             loop {
-                // serve 只在 accept 失败时返回，属于端口/证书级故障，连续多次才停服
+                // serve 只在 accept 失败时返回，属于端口/证书级故障，密集多次才停服
                 match hub.serve(on_report.clone()) {
                     Ok(()) => break,
                     Err(e) => {
+                        let now = std::time::Instant::now();
+                        if let Some(prev) = last_error_at {
+                            if now.duration_since(prev) > Duration::from_secs(60) {
+                                consecutive_errors = 0;
+                            }
+                        }
+                        last_error_at = Some(now);
                         consecutive_errors += 1;
                         state.log("warn", &format!("接收入口异常: {e}"));
                         if consecutive_errors >= 20 {
-                            state.log("error", "连续异常过多，停止接收");
+                            state.log("error", "60 秒内连续异常过多，停止接收");
                             break;
                         }
                         thread::sleep(Duration::from_millis(200));

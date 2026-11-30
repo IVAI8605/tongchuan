@@ -490,14 +490,21 @@ impl DaemonState {
     }
 
     pub fn add_history(&self, entry: HistoryEntry) {
-        self.history.lock().expect("history poisoned").push(entry.clone());
+        self.history
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(entry.clone());
         if let Ok(mut f) = OpenOptions::new()
             .create(true)
             .append(true)
             .open(&self.history_path)
         {
             if let Ok(line) = serde_json::to_string(&entry) {
-                let _ = writeln!(f, "{line}");
+                // 一次 write_all 落整行：writeln! 是「正文+换行」两次 write，
+                // 多会话并发追加时行会互相插断，产生读端直接跳过的坏 JSON（历史丢失）。
+                let mut buf = line.into_bytes();
+                buf.push(b'\n');
+                let _ = f.write_all(&buf);
             }
         }
     }
@@ -526,6 +533,13 @@ impl DaemonState {
         // 只按地址去重会在列表里堆出好几条同名设备；这里连它的旧地址一起替换。
         peers.retain(|p| p.fingerprint != peer.fingerprint && p.addr != peer.addr);
         peers.push(peer);
+        // 未鉴权 UDP 公告可无限刷：设硬上限并淘汰最旧的，避免内存被撑爆
+        const MAX_PEERS: usize = 256;
+        if peers.len() > MAX_PEERS {
+            peers.sort_by_key(|p| p.last_seen);
+            let drop_n = peers.len() - MAX_PEERS;
+            peers.drain(0..drop_n);
+        }
     }
 
     /// 管理页要显示的设备列表（v0.13.5）：

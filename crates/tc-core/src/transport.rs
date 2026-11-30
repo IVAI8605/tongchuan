@@ -14,6 +14,12 @@ pub trait Stream: Read + Write + Send {
     fn peer_cert_fingerprint(&self) -> Option<[u8; 32]> {
         None
     }
+
+    /// 设置读超时。接收端用它给「首包」限时：沉默连接（含不完成 TLS 握手的）不能永久占线程。
+    /// 默认不支持（内存/测试接入），返回 Ok 即可。
+    fn set_read_timeout(&mut self, _timeout: Option<Duration>) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 pub type BoxedStream = Box<dyn Stream>;
@@ -59,7 +65,11 @@ impl Write for PlainStream {
     }
 }
 
-impl Stream for PlainStream {}
+impl Stream for PlainStream {
+    fn set_read_timeout(&mut self, timeout: Option<Duration>) -> io::Result<()> {
+        self.0.set_read_timeout(timeout)
+    }
+}
 
 pub struct TlsClientStream {
     inner: StreamOwned<ClientConnection, TcpStream>,
@@ -81,7 +91,11 @@ impl Write for TlsClientStream {
     }
 }
 
-impl Stream for TlsClientStream {}
+impl Stream for TlsClientStream {
+    fn set_read_timeout(&mut self, timeout: Option<Duration>) -> io::Result<()> {
+        self.inner.sock.set_read_timeout(timeout)
+    }
+}
 
 pub struct TlsServerStream {
     inner: StreamOwned<ServerConnection, TcpStream>,
@@ -104,6 +118,10 @@ impl Write for TlsServerStream {
 }
 
 impl Stream for TlsServerStream {
+    fn set_read_timeout(&mut self, timeout: Option<Duration>) -> io::Result<()> {
+        self.inner.sock.set_read_timeout(timeout)
+    }
+
     /// 握手在第一次 read/write 时完成；会话层读完 HELLO 再取，此时证书已经就位。
     /// 旧客户端不带证书时返回 None，由上层给出「无证书/疑似旧版」的明确提示。
     fn peer_cert_fingerprint(&self) -> Option<[u8; 32]> {

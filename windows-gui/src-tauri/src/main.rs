@@ -21,6 +21,110 @@ use std::time::Duration;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+// Job Object 绑定用最原始的 kernel32 FFI，避免额外依赖与 windows-sys 版本差异。
+// 结构体布局按 Win32 头文件手写；若布局不对，SetInformationJobObject 会返回失败，
+// attach 直接放弃（退化为旧行为，不会更糟），不影响 daemon 正常启动。
+#[repr(C)]
+#[derive(Default)]
+struct JobBasicLimit {
+    per_process_user_time_limit: i64,
+    per_job_user_time_limit: i64,
+    limit_flags: u32,
+    minimum_working_set_size: usize,
+    maximum_working_set_size: usize,
+    active_process_limit: u32,
+    affinity: usize,
+    priority_class: u32,
+    scheduling_class: u32,
+}
+#[repr(C)]
+#[derive(Default)]
+struct IoCounters {
+    read_operation_count: u64,
+    write_operation_count: u64,
+    other_operation_count: u64,
+    read_transfer_count: u64,
+    write_transfer_count: u64,
+    other_transfer_count: u64,
+}
+#[repr(C)]
+#[derive(Default)]
+struct JobExtendedLimit {
+    basic: JobBasicLimit,
+    io_info: IoCounters,
+    process_memory_limit: usize,
+    job_memory_limit: usize,
+    peak_process_memory_used: usize,
+    peak_job_memory_used: usize,
+}
+const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
+const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: i32 = 9;
+const PROCESS_SET_QUOTA: u32 = 0x0100;
+const PROCESS_TERMINATE: u32 = 0x0001;
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn CreateJobObjectW(attrs: *const c_void, name: *const u16) -> *mut c_void;
+    fn SetInformationJobObject(
+        job: *mut c_void,
+        class: i32,
+        info: *const c_void,
+        len: u32,
+    ) -> i32;
+    fn AssignProcessToJobObject(job: *mut c_void, process: *mut c_void) -> i32;
+    fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+    fn CloseHandle(obj: *mut c_void) -> i32;
+}
+
+/// 把子进程绑到一个 Job Object，并设「job 句柄一关就杀掉其中所有进程」。
+/// 这样不管桌面壳是正常退出、被任务管理器结束、还是崩溃，系统都会连带结束 tc.exe daemon，
+/// 不会留下孤儿进程占着 28718/28719 让下次启动抢不到端口（返回 job 句柄，0 表示失败）。
+fn attach_kill_on_close_job(pid: u32) -> isize {
+    unsafe {
+        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if job.is_null() {
+            return 0;
+        }
+        let info = JobExtendedLimit {
+            basic: JobBasicLimit {
+                limit_flags: JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let ok = SetInformationJobObject(
+            job,
+            JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+            &info as *const _ as *const c_void,
+            std::mem::size_of::<JobExtendedLimit>() as u32,
+        );
+        if ok == 0 {
+            CloseHandle(job);
+            return 0;
+        }
+        let hp = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid);
+        if hp.is_null() {
+            CloseHandle(job);
+            return 0;
+        }
+        let assigned = AssignProcessToJobObject(job, hp);
+        CloseHandle(hp);
+        if assigned == 0 {
+            CloseHandle(job);
+            return 0;
+        }
+        job as isize
+    }
+}
+
+fn close_job(job: isize) {
+    if job != 0 {
+        unsafe {
+            CloseHandle(job as *mut c_void);
+        }
+    }
+}
+
 #[link(name = "user32")]
 extern "system" {
     fn MessageBoxW(hwnd: *mut c_void, text: *const u16, caption: *const u16, utype: u32) -> i32;
@@ -66,6 +170,12 @@ fn reg(args: &[&str]) -> bool {
 
 fn menu_debug(msg: &str) {
     let path = data_dir().join("menu.log");
+    // 大小上限：分析用日志不必留全程，超过 1MB 截断重写，避免长期无限增长
+    if let Ok(m) = std::fs::metadata(&path) {
+        if m.len() > 1_048_576 {
+            let _ = std::fs::write(&path, b"");
+        }
+    }
     if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&path) {
         let _ = writeln!(f, "{}", msg);
     }
@@ -239,7 +349,9 @@ fn install_shell_menu() {
         return;
     }
     for p in &peers {
-        menu_debug(&format!("peer addr={} fp={} name={}", p.addr, p.fp, p.name));
+        // 指纹只记前 8 位（与界面/日志的脱敏口径一致），完整 64 位不落日志文件
+        let fp_short = &p.fp[..p.fp.len().min(8)];
+        menu_debug(&format!("peer addr={} fp={} name={}", p.addr, fp_short, p.name));
     }
     for i in 0..4 {
         for r in roots {
@@ -369,6 +481,8 @@ use tauri::{LogicalSize, Manager, PhysicalPosition, WebviewUrl, WebviewWindowBui
 
 struct Daemon {
     child: Mutex<Option<Child>>,
+    /// Job Object 句柄（isize 存，raw HANDLE 非 Send）；关掉它即连带杀掉 daemon
+    job: Mutex<Option<isize>>,
 }
 
 /// 右下角提示的状态：最近一次落点与文案，以及一个代号用来取消过期的自动隐藏。
@@ -433,7 +547,10 @@ fn start_daemon(app: &tauri::AppHandle, d: &Daemon) -> Result<(), String> {
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .map_err(|e| format!("启动接收进程失败: {e}"))?;
+    let pid = child.id();
     *d.child.lock().unwrap() = Some(child);
+    // 绑定 Job Object：桌面壳退出/崩溃时系统连带结束 daemon，杜绝孤儿抢端口
+    *d.job.lock().unwrap() = Some(attach_kill_on_close_job(pid));
     Ok(())
 }
 
@@ -465,6 +582,10 @@ fn stop_daemon(d: &Daemon) {
         let _ = c.try_wait();
         let _ = c.kill();
         let _ = c.wait();
+        // 关掉 Job Object 句柄：若 daemon 还有残留进程会被系统连带终止；随后释放句柄
+        if let Some(j) = d.job.lock().unwrap().take() {
+            close_job(j);
+        }
     }
 }
 
@@ -772,6 +893,7 @@ fn main() {
             // 必须先注册再取：下面 start_daemon 以及托盘菜单都要 state::<Daemon>()
             app.manage(Daemon {
                 child: Mutex::new(None),
+                job: Mutex::new(None),
             });
 
             if let Err(e) = start_daemon(&handle, &app.state::<Daemon>()) {

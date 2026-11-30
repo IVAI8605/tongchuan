@@ -35,6 +35,10 @@ SHARE_DIR="${SHARE_DIR%%:*}"
 SUB="通传接收"
 if [ -s "${DATA_DIR}/.install-subdir" ]; then
     _s="$(head -n1 "${DATA_DIR}/.install-subdir" 2>/dev/null | tr -d '\r' | sed 's#[/\\].*##; s/^[[:space:]]*//; s/[[:space:]]*$//')"
+    # 白名单：只留字母数字（含中文/UTF-8）、空格、_ - . 。
+    # 子目录名会被拼进 TOML 与 shell 变量，含 $ ` " \ 等字符会破坏配置甚至被当作命令执行。
+    _s="$(printf '%s' "${_s}" | tr -cd 'A-Za-z0-9_\-. \200-\377')"
+    _s="$(printf '%s' "${_s}" | sed 's/^\.*//; s/\.*$//')"
     [ -n "${_s}" ] && [ "${_s}" != "." ] && [ "${_s}" != ".." ] && SUB="${_s}"
 fi
 DEST="${SHARE_DIR}/${SUB}"
@@ -107,13 +111,15 @@ if [ -f "${CFG}" ]; then
     fi
 fi
 
-# 升级迁移：已有配置但旧落点不可写（如从 root 部署/私有卷迁来），自动改到共享目录，避免无法接收。
-if [ -f "${CFG}" ]; then
+# 升级迁移：已有配置但旧落点不可写（如从 root 部署/私有卷迁来），一次性改到共享目录，避免无法接收。
+# 只做一次（留标记）：否则外接盘/网络共享临时没挂载时，每次启动都会把用户自定义落点悄悄改掉。
+if [ -f "${CFG}" ] && [ ! -f "${DATA_DIR}/.dest-migrated" ]; then
     _cur="$(sed -n 's/^destination[[:space:]]*=[[:space:]]*"\(.*\)"/\1/p' "${CFG}" 2>/dev/null | head -n1)"
     if [ -n "${_cur}" ] && ! { mkdir -p "${_cur}" 2>/dev/null && [ -w "${_cur}" ]; }; then
         cp -f "${CFG}" "${CFG}.bak-$(date +%Y%m%d-%H%M%S)" 2>/dev/null || true
         sed -i "s#^destination[[:space:]]*=.*#destination = \"${DEST}\"#; s#^allow[[:space:]]*=.*#allow = [\"${DEST}\"]\]#" "${CFG}" 2>/dev/null \
-            && echo "旧落点不可写，已改到 ${DEST}"
+            && echo "旧落点不可写，已改到 ${DEST}（仅此一次；以后不再自动改）"
+        touch "${DATA_DIR}/.dest-migrated" 2>/dev/null || true
     fi
 fi
 
@@ -130,7 +136,22 @@ if [ -s "${DATA_DIR}/.install-trust" ] && [ -f "${CFG}" ]; then
     esac
 fi
 
-running() { [ -f "${PID_FILE}" ] && kill -0 "$(cat "${PID_FILE}")" 2>/dev/null; }
+# PID 复用防护：PID 文件残留后，该 PID 可能已被系统分配给别的进程。
+# 只看 kill -0 会误判「已在运行」拒绝启动，stop 时还会误杀无关进程；
+# 这里核对 /proc/<pid>/cmdline 里确实是本应用的 daemon 才算活着。
+pid_is_ours() {
+    local pid="$1"
+    [ -n "${pid}" ] || return 1
+    kill -0 "${pid}" 2>/dev/null || return 1
+    local cmd=""
+    cmd="$(tr '\0' ' ' < "/proc/${pid}/cmdline" 2>/dev/null)" || return 1
+    case "${cmd}" in
+        *"${BIN}"*daemon*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+running() { [ -f "${PID_FILE}" ] && pid_is_ours "$(cat "${PID_FILE}" 2>/dev/null)"; }
 
 cur_dest() {
     local d
@@ -183,9 +204,12 @@ start() {
 stop() {
     if running; then
         local pid; pid="$(cat "${PID_FILE}")"
-        kill "${pid}" 2>/dev/null
-        local i; for i in $(seq 1 10); do kill -0 "${pid}" 2>/dev/null || break; sleep 1; done
-        kill -9 "${pid}" 2>/dev/null
+        # 再次确认是本应用的 daemon 才动手，避免 PID 复用误杀
+        if pid_is_ours "${pid}"; then
+            kill "${pid}" 2>/dev/null
+            local i; for i in $(seq 1 10); do kill -0 "${pid}" 2>/dev/null || break; sleep 1; done
+            kill -9 "${pid}" 2>/dev/null
+        fi
     fi
     pkill -f "^${BIN} daemon" 2>/dev/null
     rm -f "${PID_FILE}"

@@ -190,7 +190,7 @@ impl PairTokens {
 
 /// 逐字节比较、不提前返回：令牌是短随机串，别让「第几位不匹配」从耗时里漏出去。
 /// 这里不引入额外依赖（ring 的同名函数已标记废弃，subtle 只是间接受 rustls 引入）。
-fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
@@ -431,7 +431,7 @@ mod tests {
     use std::sync::Arc;
 
     fn fp(n: u8) -> String {
-        std::iter::repeat(format!("{n:02x}")).take(32).collect()
+        std::iter::repeat_n(format!("{n:02x}"), 32).collect()
     }
 
     fn device() -> DeviceInfo {

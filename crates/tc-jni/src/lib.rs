@@ -231,17 +231,30 @@ pub fn start_receiver_with(config_json: &str, notifier: Option<Notifier>) -> Res
         )
         .with_pair_tokens(pair_tokens_for(&cfg2.identity_dir.to_string_lossy()));
         while !stop2.load(Ordering::Relaxed) {
-            // v0.15：Android 接收端固定单流。多条 TLS 流在手机上会明显增加 CPU 与发热，
-            // 而手机作为发送方时仍会按对端要求开多流；接收端并行留到有温升实测数据后再开。
-            match run_receiver_with_gate_streams(
-                &acc,
-                &cfg2.destination,
-                None,
-                cfg2.pair_code.as_deref(),
-                &HashMap::new(),
-                Some(&gate),
-                1,
-            ) {
+            // 接收端并行流数改为读配置（默认 4）。历史上固定单流是担心手机发热，
+            // 但单条 TCP 在 2.4G Wi-Fi 有丢包时会被 cwnd/RTT 卡住，多流能明显抬升聚合吞吐；
+            // 配置里 streams=1 仍可退回单流。实际条数还会被 effective_streams 按对端能力/工作量收敛。
+            let want_streams = (cfg2.streams.clamp(1, 8)) as u8;
+            // panic 兜底：接收函数若 panic，不能让 worker 线程直接消失而 status 仍报 running；
+            // 用 catch_unwind 转成 Err，进入下面的错误分支记 last_error 并退避重试。
+            let step = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                run_receiver_with_gate_streams(
+                    &acc,
+                    &cfg2.destination,
+                    None,
+                    cfg2.pair_code.as_deref(),
+                    &HashMap::new(),
+                    Some(&gate),
+                    want_streams,
+                )
+            }))
+            .unwrap_or_else(|_| {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::Other,
+                    "接收线程 panic（已恢复，继续监听）",
+                ))
+            });
+            match step {
                 Ok(r) => {
                     // v0.16：只查落点的会话不是接收，不计数也不弹通知
                     if r.query_only {
@@ -1333,7 +1346,7 @@ mod tests {
         fs::write(src.join("a.txt"), b"trust me").unwrap();
 
         // 未批准：必须失败且不落盘
-        let denied = run_sender_with(&opener, &[src.clone()], None);
+        let denied = run_sender_with(&opener, std::slice::from_ref(&src), None);
         assert!(denied.is_err(), "未批准设备不该传输成功: {denied:?}");
         assert!(
             !dest.join("信任测试/a.txt").exists(),
@@ -1355,7 +1368,7 @@ mod tests {
             .approve(&sender.fingerprint_hex(), "", "test-pc", "windows", "test")
             .unwrap();
         assert_eq!(
-            run_sender_with(&opener, &[src.clone()], None).unwrap().verdict,
+            run_sender_with(&opener, std::slice::from_ref(&src), None).unwrap().verdict,
             "OK"
         );
         assert!(dest.join("信任测试/a.txt").exists());

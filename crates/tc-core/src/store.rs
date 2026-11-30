@@ -761,8 +761,8 @@ mod tests {
 
         let mut p = PartFile::open(&dest, &entry).unwrap();
         assert_eq!(p.missing().len(), 2);
-        p.write_block(0, &data[..BLOCK_SIZE as usize]).unwrap();
-        p.write_block(1, &data[BLOCK_SIZE as usize..]).unwrap();
+        p.write_block(0, &data[..BLOCK_SIZE]).unwrap();
+        p.write_block(1, &data[BLOCK_SIZE..]).unwrap();
         p.verify(&entry)
             .expect("无块哈希的老发送端，root 一致就该校验通过");
     }

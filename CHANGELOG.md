@@ -3,9 +3,10 @@
 > 面向使用者的变更记录。时间用 24 小时制、精确到分钟，同一版本只保留一条。
 > 早期开发历史与逐次验证台账保留在私有归档仓库，本文件只保留结论性内容。
 
-## 未发版 · 质量修复批次 — 2026-11-30
+## v1.6.0 — 2026-11-30
 
-> 分模块代码审查后的一批修复，尚未定版号（按项目约定不按每次改动升版）。协议仍 `0.20`。
+> 分模块代码审查 + 二轮安全/并发复审后的质量修复批次，本版定版号 v1.6.0；协议仍 `0.20`。
+> 重点：未鉴权接口的资源耗尽面、并发/panic 安全、真机 APK 安装、Windows 子进程防孤儿、质量门禁。
 
 - 修复（核心 · 数据安全）：同一场传输两文件落到同一路径会共用 `.tcpart` 互写 → ACK 前拒绝；`flush` 不再把校验失败/中断的任务当完成删除；`config.toml` 与待发队列任务改临时文件+rename 原子写。
 - 修复（核心 · 退出码/AI）：`send`/`resend`/`recv` 在对端校验失败或中断时改为非 0 退出；`recv` 未校验也非 0。
@@ -18,6 +19,15 @@
 - 修复（JNI/生命周期）：`stop_receiver` 改为后台 join 接收线程并移除句柄/释放 JNI 全局引用（反复启停不再泄漏、端口能立刻重绑）；接收线程只在成功会话后清旧错误、错误分支加退避；FFI 边界不再对中毒锁 `expect` 崩溃。
 - 修复（CLI）：`--to` 端口写了非数字直接报错（不再拼出 `host:abc:28718` 的误导地址）；`trust list --json` 明细行改用独立 `TRUST_PEER` kind。
 - 修复（fpk 构建）：同版本 `.fpk` 不再静默覆盖，已存在需显式 `--force`。
+- 修复（核心 · 未鉴权 DoS 面）：接收端口 accept 加并发上限(64)、首包/TLS 握手 30s 读超时；管理页请求行/头部改为「边读边限」（不再先 read_line 读完再判长度，杜绝超长无换行 OOM）；管理页连接加读超时并给 accept 错误退避；ARP 公告设备表加 256 条上限并淘汰最旧；单文件块数/总块数/总字节做上界校验（防 size 造假撑爆请求位图）。
+- 修复（核心 · 并发/panic 安全）：会话线程体 catch_unwind + 落点声明/名额用 Drop guard 释放，panic 不再永久占满 max_sessions；`sendjob` 用 `thread::Builder::spawn` 失败回错并置 failed；daemon 连续异常改为 60s 滑动窗口（不再跨天累计到 20 次就永久停服）；history.jsonl 改单次 write_all 防多会话插坏行。
+- 修复（核心 · 配对）：静态配对码常量时间比较 + 60s/5 次失败限速（防在线穷举）。
+- 修复（Android · 真机验证）：**「最近接收」点 APK 无法安装 → 声明 `REQUEST_INSTALL_PACKAGES` 权限，点击 APK 走 `canRequestPackageInstalls()` 检查并引导「安装未知应用」授权后再拉起安装器**（真机点击已能正常拉起系统安装器）。
+- 修复（Android · 生命周期/IO）：`ReceiverService` 启停加代次锁串行化（启动途中点停止不再泄漏原生接收端/端口被永久占住）；主线程 IO（`refreshTrust`/`refreshRecent` 递归扫目录）移到后台线程；`MainActivity` 声明 `configChanges` 避免旋屏重建在途任务打旧 Activity；截图监听未授权「所有文件访问」时明确告警。
+- 修复（速度诊断 · 非代码限制）：手机↔手机/手机接收受 2.4G Wi-Fi 链路（实测 link=72Mbps）限制，单流即可跑满链路、多流无提升。已实测确认（NAS→手机 7.0 MiB/s，与 USB adb push 16.9MB/s 及 Linux 本机 427MiB/s 对比）；接收端流数改为读配置（默认手机单流降发热），并非代码硬限。
+- 修复（Windows · Job Object）：daemon 子进程绑到 `KILL_ON_JOB_CLOSE` 的 Job Object，桌面壳退出/崩溃时系统连带结束 daemon，杜绝孤儿进程占端口（PC 构建机 `cargo check` 通过）。
+- 修复（Windows · 隐私）：右键菜单日志 `menu.log` 指纹只记前 8 位、超过 1MB 截断，不再把完整 64 位指纹无限写盘。
+- 修复（fpk · 健壮性）：卸载备份改为 `set -euo pipefail` + 逐项校验，备份失败即 `exit 1` 阻断卸载（不再吞错导致身份/信任随 @appdata 被删）；`main.sh` 子目录名白名单过滤（防 `$`/反引号/引号注入 TOML 或命令）、PID 文件按 `/proc/<pid>/cmdline` 校验防复用误杀、落点不可写只做一次性迁移（不再每次启动改写用户落点）。
 - 新增文档 [质量评估：为何反复出 bug](docs/2026-11-30_质量评估-为何反复出bug.md)。
 - 验证：NAS `cargo test --workspace` 全绿（176 项）；Android release 出包并装真机华为 DUB-AL00（Android 8.1）通过启动/引导/常驻监听 28718/NAS→手机端到端发送 `verdict=OK` 落盘。
 

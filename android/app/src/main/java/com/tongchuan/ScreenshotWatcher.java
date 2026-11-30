@@ -35,6 +35,13 @@ public final class ScreenshotWatcher {
     public static synchronized void start(Context ctx) {
         stop();
         startedAt = System.currentTimeMillis();
+        // 未授予「所有文件访问」时，Android 11+ 的分区存储会让公共 Pictures/DCIM 的
+        // FileObserver 收不到任何事件——功能看起来「开着但从不触发」。明确记一条日志，
+        // 免得以后排障时以为是观察器写错了。
+        if (!Dest.hasAllFilesAccess()) {
+            android.util.Log.w(TAG, "未授予「所有文件访问」，截图监听在 Android 11+ 可能收不到事件"
+                    + "（仍会尝试监听，若长期无反应请到设置里授权）");
+        }
         List<File> dirs = screenshotDirs();
         for (File dir : dirs) {
             if (!dir.isDirectory()) {

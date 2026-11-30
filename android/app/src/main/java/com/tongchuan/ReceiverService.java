@@ -46,6 +46,10 @@ public class ReceiverService extends Service {
     private static volatile boolean ready = false;
 
     private long handle = -1;
+    /** 串行化「启动/停止」：避免启动途中点停止时 onDestroy 读到 handle=-1 跳过 stop，
+     *  随后后台线程又把 handle 写成新句柄且无人再停 → 28718 一直被占（「已停止却还在听」）。 */
+    private final Object recvLock = new Object();
+    private int recvGeneration = 0;
     /** 端口被占用等瞬时失败时按退避重试；不重试就只能等用户手动杀进程 */
     private final Handler retryHandler = new Handler(Looper.getMainLooper());
     private int retryAttempt = 0;
@@ -169,6 +173,9 @@ public class ReceiverService extends Service {
             return START_NOT_STICKY;
         }
         if (intent != null && ACTION_RESTART.equals(intent.getAction())) {
+            synchronized (recvLock) {
+                recvGeneration++;
+            }
             new Thread(this::launchReceiver, "tc-recv-restart").start();
             return START_STICKY;
         }
@@ -179,18 +186,32 @@ public class ReceiverService extends Service {
     /** 起（或重起）原生接收端，配置每次重新拼，保证落点改动立即生效。 */
     private void launchReceiver() {
         retryHandler.removeCallbacksAndMessages(null);
-        retryAttempt = 0;
-        ready = false;
-        if (handle >= 0) {
-            TcNative.stopReceiver(handle);
-            handle = -1;
+        int myGen;
+        synchronized (recvLock) {
+            myGen = recvGeneration;
+            retryAttempt = 0;
+            ready = false;
+            if (handle >= 0) {
+                TcNative.stopReceiver(handle);
+                handle = -1;
+            }
         }
-        handle = TcNative.startReceiver(buildConfig().toString());
-        if (handle < 0) {
+        long h = TcNative.startReceiver(buildConfig().toString());
+        synchronized (recvLock) {
+            // 期间被停止/重启过（代次变了），或服务已销毁：本次启动作废，立刻回收刚建的原生接收端
+            if (myGen != recvGeneration || alive == null) {
+                if (h >= 0) {
+                    TcNative.stopReceiver(h);
+                }
+                return;
+            }
+            handle = h;
+        }
+        if (h < 0) {
             lastError = "启动失败：配置非法或端口 28718 被占用";
-            Log.e(TAG, lastError + "（第 " + (retryAttempt + 1) + " 次）");
+            Log.e(TAG, lastError);
             updateNotification(lastError);
-            scheduleRetry();
+            scheduleRetry(myGen);
         } else {
             lastError = "";
             retryAttempt = 0;
@@ -205,24 +226,34 @@ public class ReceiverService extends Service {
      * 用户只能杀进程（2026-11-28 真机复现：手机在列表里消失、28718 连不上）。
      * 这里按 2s 间隔最多试 6 次；仍失败就把错误留在界面上，不再假装正常。
      */
-    private void scheduleRetry() {
+    private void scheduleRetry(final int gen) {
         if (retryAttempt >= RETRY_MAX) {
             return;
         }
         retryAttempt++;
         retryHandler.postDelayed(() -> {
-            if (alive == null) {
-                return;
+            synchronized (recvLock) {
+                if (alive == null || gen != recvGeneration) {
+                    return;
+                }
             }
-            // 只重试原生接收端，不动服务本身与保活锁
-            handle = TcNative.startReceiver(buildConfig().toString());
-            if (handle >= 0) {
+            long h = TcNative.startReceiver(buildConfig().toString());
+            synchronized (recvLock) {
+                if (gen != recvGeneration || alive == null) {
+                    if (h >= 0) {
+                        TcNative.stopReceiver(h);
+                    }
+                    return;
+                }
+                handle = h;
+            }
+            if (h >= 0) {
                 lastError = "";
                 retryAttempt = 0;
                 ready = true;
                 updateNotification("正在等待接收");
             } else if (retryAttempt < RETRY_MAX) {
-                scheduleRetry();
+                scheduleRetry(gen);
             } else {
                 lastError = "启动失败：端口 28718 一直被占用，请关掉占用它的应用或重启手机";
                 updateNotification(lastError);
@@ -232,12 +263,18 @@ public class ReceiverService extends Service {
 
     @Override
     public void onDestroy() {
-        ready = false;
+        long h;
+        synchronized (recvLock) {
+            // 提升代次：任何在途的 launchReceiver 完成后会看到代次不符而自行回收句柄
+            recvGeneration++;
+            ready = false;
+            h = handle;
+            handle = -1;
+        }
         retryHandler.removeCallbacksAndMessages(null);
         ScreenshotWatcher.stop();
-        if (handle >= 0) {
-            TcNative.stopReceiver(handle);
-            handle = -1;
+        if (h >= 0) {
+            TcNative.stopReceiver(h);
         }
         // 用户停止接收或系统回收服务时必须放锁，否则会一直拖着网卡和 CPU
         releaseKeepAliveLocks();
@@ -262,6 +299,9 @@ public class ReceiverService extends Service {
             o.put("log_dir", new File(getFilesDir(), "logs").getAbsolutePath());
             o.put("queue_dir", new File(getFilesDir(), "queue").getAbsolutePath());
             o.put("log_days", 2);
+            // 接收端并行流数：实测 2.4G Wi-Fi（72Mbps）单流就能跑满链路，多流不再提速，
+            // 反而增加 CPU 与发热，所以手机接收端保持单流。桌面/NAS 端仍按各自配置开多流。
+            o.put("streams", 1);
             o.put("auto_accept", true);
             // 侧载自用端：显式保持免配对（同网段发现即可传）。核心默认已改为 closed（安全默认，
             // 供上架端使用），这里显式声明，避免手机端跟着核心默认变成必须配对、影响现有体验。

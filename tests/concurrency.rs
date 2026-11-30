@@ -248,7 +248,7 @@ fn duplicate_destination_is_rejected_then_reusable() {
 
     // A 单方面占住 dest/same/x.txt：发完清单拿到 MANIFEST_ACK，但一直不给数据连接
     let mut a = raw_session(&addr, "txn-claim");
-    let manifest = build_manifest(&[a_dir.clone()], local_device()).unwrap();
+    let manifest = build_manifest(std::slice::from_ref(&a_dir), local_device()).unwrap();
     write_message(&mut a, &Control::Manifest { manifest, force: false, dest_id: None }).unwrap();
     assert!(matches!(
         read_message::<_, Control>(&mut a).unwrap(),
@@ -256,7 +256,7 @@ fn duplicate_destination_is_rejected_then_reusable() {
     ));
 
     // B 发同名落点：必须在写盘前就被拒，而不是两边各写半个文件
-    let err = run_sender(&addr, &[b_dir.clone()]).unwrap_err();
+    let err = run_sender(&addr, std::slice::from_ref(&b_dir)).unwrap_err();
     assert!(err.to_string().contains("destination busy"), "{err}");
 
     // A 放弃：数据连接连上就断，接收端报错收尾，名额与落点必须归还
@@ -290,7 +290,7 @@ fn duplicate_destination_is_rejected_then_reusable() {
 fn report_carries_source_device_roots_and_peer_addr() {
     let root = test_dir("hub-report-meta");
     let src = root.join("src/照片");
-    write_file(&src.join("p.bin"), &vec![3u8; 64]);
+    write_file(&src.join("p.bin"), &[3u8; 64]);
     let dest = root.join("recv");
     fs::create_dir_all(&dest).unwrap();
 

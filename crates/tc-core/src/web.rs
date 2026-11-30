@@ -251,7 +251,7 @@ fn hex(b: &[u8]) -> String {
 }
 
 fn unhex(s: &str) -> Option<Vec<u8>> {
-    if s.len() % 2 != 0 {
+    if !s.len().is_multiple_of(2) {
         return None;
     }
     (0..s.len())
@@ -546,14 +546,34 @@ pub fn serve(
                 let alim = auth_limit.clone();
                 let au = auth.clone();
                 let act = active.clone();
-                thread::spawn(move || {
-                    if let Err(e) = handle(stream, &st, &fp, &lim, &alim, &au) {
-                        st.log("warn", &format!("管理页连接异常: {e}"));
+                // Drop guard 递减计数：handler panic 时也不会让计数永久偏高，
+                // 否则攒满 MAX_CONN 次 panic 后管理页再也接不了连接。
+                struct ConnGuard(Arc<AtomicUsize>);
+                impl Drop for ConnGuard {
+                    fn drop(&mut self) {
+                        self.0.fetch_sub(1, AtomicOrdering::Relaxed);
                     }
-                    act.fetch_sub(1, AtomicOrdering::Relaxed);
+                }
+                let guard = ConnGuard(act);
+                let spawned = thread::Builder::new().spawn(move || {
+                    let _g = guard;
+                    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        handle(stream, &st, &fp, &lim, &alim, &au)
+                    }));
+                    match outcome {
+                        Ok(Err(e)) => st.log("warn", &format!("管理页连接异常: {e}")),
+                        Err(_) => st.log("warn", "管理页连接处理 panic（已回收计数）"),
+                        Ok(Ok(())) => {}
+                    }
                 });
+                // 线程起不来时闭包被丢弃，ConnGuard 随之析构，计数自动回落
+                let _ = spawned;
             }
-            Err(e) => state.log("warn", &format!("管理页 accept 失败: {e}")),
+            Err(e) => {
+                // 持续错误（fd 耗尽等）时必须退避，否则热循环 100% CPU + 日志风暴刷满盘
+                state.log("warn", &format!("管理页 accept 失败: {e}"));
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
         }
     }
     Ok(())
@@ -567,14 +587,23 @@ fn handle(
     auth_limit: &RateLimit,
     auth: &WebAuth,
 ) -> io::Result<()> {
+    // 请求整体限时：未鉴权即可建连，无读超时的话 slowloris（只建连不发完请求）能把线程池占死。
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(15)));
     let mut reader = BufReader::new(stream.try_clone()?);
+    // 请求行/头部限长：必须「边读边限」，不能先 read_line 读完再判长度——
+    // 一条不带换行的超长行会把内存吃到 OOM。这里用 take 截断到上限，超了直接 400。
+    const MAX_HEADER_BYTES: usize = 16 * 1024;
     let mut first = String::new();
-    if reader.read_line(&mut first)? == 0 {
+    {
+        let mut limited = (&mut reader).take(MAX_HEADER_BYTES as u64 + 1);
+        let mut buf = Vec::new();
+        limited.read_until(b'\n', &mut buf)?;
+        first = String::from_utf8_lossy(&buf).to_string();
+    }
+    if first.is_empty() {
         return Ok(());
     }
-    // 请求行/头部限长：未鉴权即可建连，无上限的话超长请求行或海量头部能把内存吃爆。
-    const MAX_HEADER_BYTES: usize = 16 * 1024;
-    if first.len() > MAX_HEADER_BYTES {
+    if first.len() > MAX_HEADER_BYTES || !first.ends_with('\n') {
         return write_response(
             &mut stream,
             400,
@@ -583,7 +612,7 @@ fn handle(
             None,
         );
     }
-    let mut parts = first.trim_end().split_whitespace();
+    let mut parts = first.split_whitespace();
     let method = parts.next().unwrap_or("GET").to_string();
     let target = parts.next().unwrap_or("/").to_string();
     let (path, query) = match target.split_once('?') {
@@ -595,11 +624,17 @@ fn handle(
     let mut header_bytes = 0usize;
     loop {
         let mut line = String::new();
-        if reader.read_line(&mut line)? == 0 || line == "\r\n" || line == "\n" {
+        {
+            let mut limited = (&mut reader).take((MAX_HEADER_BYTES + 1) as u64);
+            let mut buf = Vec::new();
+            limited.read_until(b'\n', &mut buf)?;
+            line = String::from_utf8_lossy(&buf).to_string();
+        }
+        if line.is_empty() || line == "\r\n" || line == "\n" {
             break;
         }
         header_bytes += line.len();
-        if header_bytes > MAX_HEADER_BYTES || headers.len() > 100 {
+        if header_bytes > MAX_HEADER_BYTES || headers.len() > 100 || !line.ends_with('\n') {
             return write_response(
                 &mut stream,
                 400,

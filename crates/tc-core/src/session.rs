@@ -15,7 +15,7 @@ use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -243,6 +243,9 @@ pub struct TrustGate {
     /// v0.20：二维码一次性令牌。None = 未启用（旧调用方行为不变）。
     /// 与生成二维码的界面共用同一个实例，界面撤销后这里立刻跟着失效。
     pub tokens: Option<Arc<crate::pair::PairTokens>>,
+    /// 静态配对码的失败节流：静态码是长期有效的，若不限速就成了在线穷举通道。
+    /// 记录 (窗口起点秒, 窗口内失败数)。
+    pair_fails: std::sync::Mutex<(i64, u32)>,
 }
 
 impl TrustGate {
@@ -252,6 +255,7 @@ impl TrustGate {
             mode,
             pair_code,
             tokens: None,
+            pair_fails: std::sync::Mutex::new((0, 0)),
         }
     }
 
@@ -312,10 +316,37 @@ impl TrustGate {
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty());
+        // 静态配对码限速：60 秒窗口内最多 5 次失败，超出直接拒绝，
+        // 免得长期有效的短码被无节流在线穷举（二维码那条已有同样限速）。
+        let throttled = {
+            let now = crate::queue::now_secs();
+            let mut g = self.pair_fails.lock().unwrap_or_else(|e| e.into_inner());
+            if now - g.0 >= 60 {
+                *g = (now, 0);
+            }
+            g.1 >= 5
+        };
+        if throttled {
+            return Ok(GateVerdict::Deny(
+                "pair code rejected: 失败次数过多，请稍后再试".into(),
+            ));
+        }
         let pair_ok = match (configured, pair_code) {
-            (Some(expected), Some(got)) => expected == got,
+            // 常量时间比较：别让「第几位不匹配」从耗时里漏出去
+            (Some(expected), Some(got)) => crate::pair::ct_eq(expected.as_bytes(), got.as_bytes()),
             _ => false,
         };
+        if !pair_ok {
+            if let (Some(_), Some(_)) = (configured, pair_code) {
+                let now = crate::queue::now_secs();
+                let mut g = self.pair_fails.lock().unwrap_or_else(|e| e.into_inner());
+                if now - g.0 >= 60 {
+                    *g = (now, 1);
+                } else {
+                    g.1 += 1;
+                }
+            }
+        }
         if pair_ok {
             if let Some(fp) = &fp_hex {
                 self.store
@@ -2234,6 +2265,11 @@ fn handle_session(
         }
         other => return Err(io_err(format!("expected MANIFEST, got {other:?}"))),
     };
+    // 清单上界校验：任何落盘/分配之前先拒掉明显不合理的 size/块数，防 OOM DoS
+    if let Err(reason) = manifest.validate_bounds() {
+        let _ = write_message(ctrl, &Control::Busy { reason: reason.clone() });
+        return Err(io_err(reason));
+    }
     // v0.16：落点只在接收端配置里映射，未知标识在回 ACK 之前就拒绝
     let dest = match resolve_destination(destinations, dest_id.as_deref(), dest) {
         Ok(p) => p,
@@ -2740,17 +2776,40 @@ impl ReceiverHub {
     }
 
     /// 常驻接收入口。读首包放到独立线程里做，accept 循环不会被一条沉默的连接卡住。
+    ///
+    /// 防未鉴权资源耗尽：① 活跃连接数上限（超限直接丢弃，不建线程）；
+    /// ② 首包读取限时（TLS 握手在首次 read 完成，沉默连接不会永久占线程）；
+    /// ③ 线程体 catch_unwind，panic 不会让进程 abort，也不会泄漏名额/落点。
     pub fn serve(self: &Arc<Self>, on_report: Arc<dyn Fn(HubReport) + Send + Sync>) -> io::Result<()> {
+        const MAX_CONN: usize = 64;
+        let active = Arc::new(AtomicUsize::new(0));
         loop {
             // 对端地址要在这里取：流进线程后只有读写能力，已经拿不到 TCP 层信息
-            let (stream, peer_addr) = self.accepter.accept_with_peer()?;
+            let (mut stream, peer_addr) = self.accepter.accept_with_peer()?;
+            if active.fetch_add(1, Ordering::Relaxed) >= MAX_CONN {
+                active.fetch_sub(1, Ordering::Relaxed);
+                // 超限直接丢弃：不给响应，把资源留给已有连接
+                continue;
+            }
+            // 首包限时：沉默连接（含不完成 TLS 握手的）最多占 30 秒
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
             let hub = Arc::clone(self);
             let callback = Arc::clone(&on_report);
-            thread::spawn(move || {
-                if let Some(report) = hub.dispatch(stream, peer_addr) {
-                    callback(report);
+            let act = Arc::clone(&active);
+            let spawned = thread::Builder::new().spawn(move || {
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    if let Some(report) = hub.dispatch(stream, peer_addr) {
+                        callback(report);
+                    }
+                }));
+                act.fetch_sub(1, Ordering::Relaxed);
+                if outcome.is_err() {
+                    eprintln!("WARN: 接收会话线程异常退出（已回收名额与落点声明）");
                 }
             });
+            if spawned.is_err() {
+                active.fetch_sub(1, Ordering::Relaxed);
+            }
         }
     }
 
@@ -2841,6 +2900,27 @@ impl ReceiverHub {
             }
         };
 
+        // panic 安全：会话线程若 panic（落盘/哈希异常等），名额与落点声明必须照样归还，
+        // 否则攒满 max_sessions 次后接收端会对所有后续连接回 BUSY，只能重启进程恢复。
+        struct ReleaseOnDrop<'a> {
+            hub: &'a ReceiverHub,
+            txn_id: String,
+        }
+        impl Drop for ReleaseOnDrop<'_> {
+            fn drop(&mut self) {
+                self.hub
+                    .pending
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&self.txn_id);
+                self.hub.claims.release(&self.txn_id);
+            }
+        }
+        let _guard = ReleaseOnDrop {
+            hub: self,
+            txn_id: txn_id.clone(),
+        };
+
         let mut data = ChannelData {
             rx,
             wait: Duration::from_secs(self.data_wait_secs),
@@ -2868,12 +2948,7 @@ impl ReceiverHub {
             self.streams,
         );
 
-        // 会话结束必须归还名额与落点声明，否则下一次传输会被自己占着的路径挡回去
-        self.pending
-            .lock()
-            .expect("hub pending poisoned")
-            .remove(&txn_id);
-        self.claims.release(&txn_id);
+        // 会话结束归还名额与落点声明由上面的 ReleaseOnDrop 保证（正常与 panic 两条路径都覆盖）
         Some(HubReport {
             txn_id,
             peer_addr,
@@ -2918,7 +2993,7 @@ mod tests {
         fs::write(root.join("b.tcpart"), b"x").unwrap();
         fs::write(root.join("sub").join("c.bin"), b"x").unwrap();
 
-        let targets = prewarm_targets(&[root.clone()]);
+        let targets = prewarm_targets(std::slice::from_ref(&root));
         assert_eq!(targets.len(), 2, "应取 2 个普通文件、跳过半成品");
         assert!(targets.iter().all(|p| !p.to_string_lossy().ends_with(".tcpart")));
 

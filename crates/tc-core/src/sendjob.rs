@@ -102,7 +102,8 @@ pub fn start(state: Arc<DaemonState>, req: SendRequest) -> io::Result<()> {
 
     let paths = req.paths.clone();
     let fail_state = Arc::clone(&state);
-    thread::spawn(move || {
+    let spawn_guard = Arc::clone(&state);
+    let spawned = thread::Builder::new().spawn(move || {
         // 后台线程任何 panic 都不能让任务永远停在 scanning/sending——否则 SendJob::running()
         // 恒真，之后所有发送都被 WouldBlock 拒绝，直到重启 daemon。用 catch_unwind 兜底置 failed。
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
@@ -123,6 +124,20 @@ pub fn start(state: Arc<DaemonState>, req: SendRequest) -> io::Result<()> {
             }
         }
     });
+    if let Err(e) = spawned {
+        // 线程创建失败（极端资源耗尽）：把任务置 failed 并明确回错，不能让 running() 恒真
+        let mut slot = spawn_guard.send_job.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(job) = slot.as_mut() {
+            job.phase = "failed".into();
+            job.ok = false;
+            job.reason = Some(format!("发送线程创建失败: {e}"));
+            job.finished_at = Some(now_secs());
+        }
+        return Err(io::Error::new(
+            io::ErrorKind::Other,
+            format!("无法启动发送线程: {e}"),
+        ));
+    }
     Ok(())
 }
 

@@ -78,7 +78,7 @@ pub fn pending(dir: &Path, window_minutes: i64) -> io::Result<Vec<(PathBuf, Queu
             out.push((path, task));
         }
     }
-    out.sort_by(|a, b| a.1.created_at.cmp(&b.1.created_at));
+    out.sort_by_key(|a| a.1.created_at);
     Ok(out)
 }
 

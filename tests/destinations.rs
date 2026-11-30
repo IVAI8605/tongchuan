@@ -139,7 +139,7 @@ fn list_destinations_matches_config() {
     let root = test_dir("list");
     let (_hub, addr, _a, _b) = start_hub(&root);
     let list = list_destinations(
-        &PlainOpener { addr: addr.into() },
+        &PlainOpener { addr: addr },
         None,
         local_device(),
     )

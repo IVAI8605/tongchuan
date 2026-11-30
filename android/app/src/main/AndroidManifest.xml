@@ -23,6 +23,10 @@
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <!-- v0.21 截屏监听：Android 12 及以下读取截图目录；13+ 由 MANAGE_EXTERNAL_STORAGE 覆盖 -->
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+    <!-- 「最近接收」里点 APK 要能装：Android 8.0+ 用 ACTION_VIEW 拉起安装器时，
+         系统会校验调用方有没有这条权限，缺了就是「点了没反应」（PackageInstaller 直接拒绝）。
+         仍需用户在系统设置里为本应用打开「允许安装未知应用」，代码会主动引导。 -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- v0.20 扫码配对：只在用户点「扫二维码」时申请，拒绝也不影响手动发现与发送 -->
     <uses-permission android:name="android.permission.CAMERA" />
     <!-- 相机不是必需硬件：没有相机的设备照样能装，只是用不了扫码这一条路 -->
@@ -39,7 +43,8 @@
             android:name=".MainActivity"
             android:exported="true"
             android:label="@string/app_name"
-            android:launchMode="singleTop">
+            android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize|uiMode|density|fontScale">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

@@ -1,6 +1,6 @@
 [package]
 name = "tongchuan-desktop"
-version = "1.5.1"
+version = "1.6.0"
 edition = "2021"
 description = "通传 Windows 桌面客户端（原生托盘 + 管理页窗口）"
 
@@ -11,6 +11,7 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = ["tray-icon"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# 绑定 daemon 子进程到 Job Object：父进程退出/崩溃时由系统连带结束 daemon，避免孤儿子进程抢端口
 
 [profile.release]
 strip = true

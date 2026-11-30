@@ -99,7 +99,7 @@ fn interrupted_transfer_resumes_from_bitmap() {
     let h1 = thread::spawn(move || run_receiver_on(l1, &d1, Some(1)).unwrap());
     // 中断是异常路径：接收端提前收尾时发送端可能拿到 interrupted 裁决，
     // 也可能直接连接被重置。核心断言放在接收端确实中断、以及第二次续传成功上。
-    let _ = run_sender(&a1, &[src.clone()]);
+    let _ = run_sender(&a1, std::slice::from_ref(&src));
     let r1 = h1.join().unwrap();
     assert!(r1.interrupted);
     assert_eq!(r1.blocks_written, 1);
@@ -208,7 +208,7 @@ fn corrupted_resume_invalidates_bitmap_and_next_retry_succeeds() {
     let (l1, a1) = listener_and_addr();
     let d1 = dest.clone();
     let h1 = thread::spawn(move || run_receiver_on(l1, &d1, Some(1)).unwrap());
-    let _ = run_sender(&a1, &[src.clone()]);
+    let _ = run_sender(&a1, std::slice::from_ref(&src));
     assert!(h1.join().unwrap().interrupted);
 
     // 把已收块的半成品内容改坏：位图仍声称这一块已收，续传后会校验失败
@@ -221,7 +221,7 @@ fn corrupted_resume_invalidates_bitmap_and_next_retry_succeeds() {
     let (l2, a2) = listener_and_addr();
     let d2 = dest.clone();
     let h2 = thread::spawn(move || run_receiver_on(l2, &d2, None).unwrap());
-    let s2 = run_sender(&a2, &[src.clone()]).unwrap();
+    let s2 = run_sender(&a2, std::slice::from_ref(&src)).unwrap();
     let r2 = h2.join().unwrap();
     assert!(!r2.verified, "坏块必须被校验拦下");
     assert_ne!(s2.verdict, "OK");
@@ -352,7 +352,7 @@ fn tls_interrupted_transfer_resumes() {
     };
     // TLS 下接收端提前返回不会发 close_notify，Windows 常给 ConnectionReset；
     // 这里不 unwrap 第一次发送结果，改为断言接收端状态与第二次续传结果。
-    let _ = run_sender_with(&o1, &[src.clone()], None);
+    let _ = run_sender_with(&o1, std::slice::from_ref(&src), None);
     assert!(h1.join().unwrap().interrupted);
 
     let (l2, a2) = listener_and_addr();
@@ -565,7 +565,7 @@ fn dest_folder_is_reported_and_cancel_stops_transfer() {
     let (l1, addr1) = listener_and_addr();
     let d1 = dest.clone();
     let h1 = thread::spawn(move || run_receiver_on(l1, &d1, None).unwrap());
-    let r1 = run_sender(&addr1, &[src.clone()]).unwrap();
+    let r1 = run_sender(&addr1, std::slice::from_ref(&src)).unwrap();
     h1.join().unwrap();
     assert_eq!(r1.verdict, "OK");
     assert_eq!(r1.dest_dirs, vec!["Download".to_string()], "要能告诉用户传到哪个文件夹");
@@ -633,7 +633,7 @@ fn second_send_skips_identical_files_but_still_sends_changed_ones() {
     let (l1, addr1) = listener_and_addr();
     let d1 = dest.clone();
     let h1 = thread::spawn(move || run_receiver_on(l1, &d1, None).unwrap());
-    let s1 = run_sender(&addr1, &[album.clone()]).unwrap();
+    let s1 = run_sender(&addr1, std::slice::from_ref(&album)).unwrap();
     let r1 = h1.join().unwrap();
     assert_eq!(s1.verdict, "OK");
     assert_eq!((s1.files_skipped, r1.skipped_files), (0, 0), "第一次没有可跳过的文件");
@@ -642,7 +642,7 @@ fn second_send_skips_identical_files_but_still_sends_changed_ones() {
     let (l2, addr2) = listener_and_addr();
     let d2 = dest.clone();
     let h2 = thread::spawn(move || run_receiver_on(l2, &d2, None).unwrap());
-    let s2 = run_sender(&addr2, &[album.clone()]).unwrap();
+    let s2 = run_sender(&addr2, std::slice::from_ref(&album)).unwrap();
     let r2 = h2.join().unwrap();
     assert_eq!(s2.verdict, "OK");
     assert_eq!(s2.blocks_sent, 0, "全部命中时不应再传任何数据块");
@@ -685,7 +685,7 @@ fn force_resend_retransmits_and_moves_old_file_aside() {
     let (l1, addr1) = listener_and_addr();
     let d1 = dest.clone();
     let h1 = thread::spawn(move || run_receiver_on(l1, &d1, None).unwrap());
-    let s1 = run_sender(&addr1, &[album.clone()]).unwrap();
+    let s1 = run_sender(&addr1, std::slice::from_ref(&album)).unwrap();
     h1.join().unwrap();
     assert_eq!((s1.verdict.as_str(), s1.files_skipped), ("OK", 0));
 
@@ -736,7 +736,7 @@ fn many_small_files_use_pack_path() {
     let (listener, addr) = listener_and_addr();
     let d = dest.clone();
     let recv = thread::spawn(move || run_receiver_on(listener, &d, None).unwrap());
-    let sent = run_sender(&addr, &[src.clone()]).unwrap();
+    let sent = run_sender(&addr, std::slice::from_ref(&src)).unwrap();
     let r = recv.join().unwrap();
 
     assert_eq!(sent.verdict, "OK");
@@ -803,7 +803,7 @@ fn many_small_files_leave_no_part_or_map_residue() {
     let (listener, addr) = listener_and_addr();
     let d = dest.clone();
     let recv = thread::spawn(move || run_receiver_on(listener, &d, None).unwrap());
-    let sent = run_sender(&addr, &[src.clone()]).unwrap();
+    let sent = run_sender(&addr, std::slice::from_ref(&src)).unwrap();
     let r = recv.join().unwrap();
 
     assert_eq!(sent.verdict, "OK");

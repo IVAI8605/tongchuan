@@ -42,7 +42,7 @@ pub struct FileEntry {
 
 impl FileEntry {
     pub fn block_count(&self) -> u32 {
-        ((self.size + BLOCK_SIZE as u64 - 1) / BLOCK_SIZE as u64) as u32
+        self.size.div_ceil(BLOCK_SIZE as u64) as u32
     }
 }
 
@@ -57,6 +57,37 @@ pub struct Manifest {
     pub total_bytes: u64,
     #[serde(rename = "totalFiles")]
     pub total_files: u64,
+}
+
+impl Manifest {
+    /// 上界校验：发送方（尤其 open 模式下任意受信/陌生设备）可以在清单里声明任意 size，
+    /// 若不封顶，`block_count()` 会算出几十亿块，接收端据此分配请求表/位图直接 OOM。
+    /// 这里在任何落盘/分配之前把明显不合理的清单拒掉。
+    pub fn validate_bounds(&self) -> Result<(), String> {
+        const MAX_FILES: usize = 5_000_000;
+        const MAX_TOTAL_BYTES: u64 = 8 * 1024 * 1024 * 1024 * 1024; // 8 TiB
+        const MAX_BLOCKS_PER_FILE: u64 = 16 * 1024 * 1024; // 16M 块 * 8MiB ≈ 128 PiB 上限，足够
+        if self.files.len() > MAX_FILES {
+            return Err(format!("清单文件数过多（{}）", self.files.len()));
+        }
+        if self.total_bytes > MAX_TOTAL_BYTES {
+            return Err(format!("清单总字节数过大（{}）", self.total_bytes));
+        }
+        let mut sum: u128 = 0;
+        for f in &self.files {
+            let bc = f.size.div_ceil(BLOCK_SIZE as u64);
+            if bc > MAX_BLOCKS_PER_FILE {
+                return Err(format!("单文件块数过大（{} 块）", bc));
+            }
+            sum += bc as u128;
+        }
+        // 全网块数上限，防止大量文件各自「合法」但总和爆表
+        const MAX_TOTAL_BLOCKS: u128 = 64 * 1024 * 1024;
+        if sum > MAX_TOTAL_BLOCKS {
+            return Err(format!("清单总块数过大（{sum}）"));
+        }
+        Ok(())
+    }
 }
 
 /// 扫描若干根目录，一次算出清单与所有哈希。
@@ -281,7 +312,7 @@ fn hash_jobs(
     out.into_inner()
         .unwrap_or_default()
         .into_iter()
-        .map(|v| v.ok_or_else(|| io::Error::new(io::ErrorKind::Other, "hash job missing")))
+        .map(|v| v.ok_or_else(|| io::Error::other("hash job missing")))
         .collect()
 }
 
