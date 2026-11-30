@@ -66,25 +66,38 @@ impl Manifest {
     pub fn validate_bounds(&self) -> Result<(), String> {
         const MAX_FILES: usize = 5_000_000;
         const MAX_TOTAL_BYTES: u64 = 8 * 1024 * 1024 * 1024 * 1024; // 8 TiB
-        const MAX_BLOCKS_PER_FILE: u64 = 16 * 1024 * 1024; // 16M 块 * 8MiB ≈ 128 PiB 上限，足够
+                                                                    // 单文件块数：8 TiB / 8 MiB = 1,048,576 块就是绝对上限，再多也超出总字节上限。
+                                                                    // 旧值 16M 块（≈128 PiB）纯属摆设，会被用来放大内存分配，收紧到实际可达范围。
+        const MAX_BLOCKS_PER_FILE: u64 = 1_100_000;
         if self.files.len() > MAX_FILES {
             return Err(format!("清单文件数过多（{}）", self.files.len()));
         }
-        if self.total_bytes > MAX_TOTAL_BYTES {
-            return Err(format!("清单总字节数过大（{}）", self.total_bytes));
-        }
-        let mut sum: u128 = 0;
+        // 关键：以「各文件 size 之和」为准，而不是只信声明里的 total_bytes。
+        // 攻击方式：total_bytes 填 0 绕过字节上限，但 files 里塞超大 size，接收端照样按 size
+        // 展开块、分配请求表。所以这里累加真实 size 并据此判断，同时要求 total_bytes 与之一致。
+        let mut sum_bytes: u128 = 0;
+        let mut sum_blocks: u128 = 0;
         for f in &self.files {
             let bc = f.size.div_ceil(BLOCK_SIZE as u64);
             if bc > MAX_BLOCKS_PER_FILE {
                 return Err(format!("单文件块数过大（{} 块）", bc));
             }
-            sum += bc as u128;
+            sum_bytes += f.size as u128;
+            sum_blocks += bc as u128;
         }
-        // 全网块数上限，防止大量文件各自「合法」但总和爆表
-        const MAX_TOTAL_BLOCKS: u128 = 64 * 1024 * 1024;
-        if sum > MAX_TOTAL_BLOCKS {
-            return Err(format!("清单总块数过大（{sum}）"));
+        if sum_bytes > MAX_TOTAL_BYTES as u128 {
+            return Err(format!("各文件 size 之和过大（{sum_bytes}）"));
+        }
+        if sum_bytes != self.total_bytes as u128 {
+            return Err(format!(
+                "清单 totalBytes（{}）与各文件 size 之和（{sum_bytes}）不一致",
+                self.total_bytes
+            ));
+        }
+        // 总块数上限：请求表每条 (file, block) 占 16 字节，6M 条 ≈ 96 MiB，够大又不会撑爆内存。
+        const MAX_TOTAL_BLOCKS: u128 = 6_000_000;
+        if sum_blocks > MAX_TOTAL_BLOCKS {
+            return Err(format!("清单总块数过大（{sum_blocks}）"));
         }
         Ok(())
     }

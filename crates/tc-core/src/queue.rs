@@ -39,6 +39,12 @@ pub fn save(dir: &Path, task: &QueuedTask) -> io::Result<PathBuf> {
     // pending() 会把它当损坏任务静默跳过——用户以为已入队、稍后会自动补发，实际永远不会补发。
     let tmp = dir.join(format!(".{}.json.tmp-{}", task.id, std::process::id()));
     fs::write(&tmp, &body)?;
+    // 队列文件可能含 pair_code（临时配对凭据），别用默认 0644。收紧到 0600（仅属主可读写）。
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+    }
     match fs::rename(&tmp, &path) {
         Ok(()) => Ok(path),
         Err(e) => {

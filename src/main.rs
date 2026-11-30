@@ -24,7 +24,13 @@ use tc_core::{
 };
 
 fn main() {
-    let args: Vec<String> = env::args().skip(1).collect();
+    // 不能用 env::args()：它在参数不是合法 UTF-8 时直接 panic（exit 101 并吐出 rustc 路径）。
+    // Linux 文件名本来就是字节串，`--dir /含非UTF8字节` 会崩。这里用 args_os + lossy，
+    // 非 UTF-8 的路径字节被替换后按普通路径处理，至少给出可读错误而不是崩溃。
+    let args: Vec<String> = env::args_os()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
     if let Err(e) = run(&args) {
         eprintln!("ERROR: {}", e.message());
         std::process::exit(e.exit_code());
@@ -43,6 +49,9 @@ fn emit(e: cli::output::Event, args: &[String]) {
 fn emit_json(e: Event) {
     println!("{}", e.to_json());
 }
+
+/// 用法错误的标记前缀：io::Result 通道里区分「命令写错(2)」与「运行失败(1)」。
+const USAGE_MARK: &str = "\u{1}usage:";
 
 fn bad(msg: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, msg)
@@ -300,6 +309,11 @@ fn trust_cmd(args: &[String]) -> io::Result<()> {
             }
         }
         "approve" => {
+            if fp.trim().is_empty() {
+                return Err(bad(&format!(
+                    "{USAGE_MARK}approve 需要指纹：tc trust approve <指纹>"
+                )));
+            }
             let alias = opt(args, "--alias").unwrap_or_default();
             let p = store.approve(&fp, &alias, "", "", "manual")?;
             if json_mode(args) {
@@ -377,7 +391,9 @@ fn trust_cmd(args: &[String]) -> io::Result<()> {
                 );
             }
         }
-        other => return Err(bad(&format!("unknown trust action {other}"))),
+        // trust_cmd 返回 io::Result，用法错要能到 exit 2：用统一标记前缀，
+        // 由调用处识别并转成 CliError::Usage（而不是含糊的运行错误 exit 1）。
+        other => return Err(bad(&format!("{USAGE_MARK}unknown trust action {other}"))),
     }
     if let Ok(n) = store.bad_lines() {
         if n > 0 {
@@ -396,6 +412,17 @@ fn port_of(addr: &str) -> u16 {
 
 /// `tc send --to 192.168.95.100` 也要能用：用户从 `tc discover` 复制主机名、或手打 NAS 地址时
 /// 常常不带端口，旧实现会直接抛 `invalid socket address`。这里补默认端口。
+/// 端口必须是 1..=65535。以前只查「全是数字」，`--to host:65536` 会一路走到 connect
+/// 才报一句看不懂的 invalid port value，退出码还是 1（运行错误）。用法错就该 exit 2。
+fn check_port_range(port_str: &str, whole: &str) -> Result<(), cli::error::CliError> {
+    match port_str.parse::<u32>() {
+        Ok(p) if (1..=65535).contains(&p) => Ok(()),
+        _ => Err(cli::error::CliError::Usage(format!(
+            "端口必须在 1–65535 之间: {whole}"
+        ))),
+    }
+}
+
 fn normalize_to(to: &str) -> Result<String, cli::error::CliError> {
     let t = to.trim();
     if t.is_empty() {
@@ -405,6 +432,7 @@ fn normalize_to(to: &str) -> Result<String, cli::error::CliError> {
     if t.starts_with('[') {
         if let Some((_, p)) = t.rsplit_once("]:") {
             if !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) {
+                check_port_range(p, t)?;
                 return Ok(t.to_string());
             }
             return Err(cli::error::CliError::Usage(format!("端口不是数字: {t}")));
@@ -417,6 +445,7 @@ fn normalize_to(to: &str) -> Result<String, cli::error::CliError> {
     match t.rsplit_once(':') {
         Some((h, p)) => {
             if !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) {
+                check_port_range(p, t)?;
                 Ok(t.to_string())
             } else if h.contains(':') {
                 // 裸 IPv6（多个冒号、无端口）：补默认端口
@@ -958,6 +987,10 @@ fn run(args: &[String]) -> Result<(), cli::error::CliError> {
             if dirs.is_empty() {
                 return Err(usage_err("send needs at least one --dir"));
             }
+            // 空串/纯空白不是路径：早报用法错（exit 2），别让它走到「不是文件也不是目录」
+            if dirs.iter().any(|d| d.trim().is_empty()) {
+                return Err(usage_err("--dir 不能为空"));
+            }
             let paths: Vec<PathBuf> = dirs.into_iter().map(PathBuf::from).collect();
             // 没给指纹先听一轮公告：接收端强制 TLS 时，明文连接只会得到一句 EOF 报错
             let probe = if opt(args, "--peer-fp").is_some() {
@@ -1007,10 +1040,10 @@ fn run(args: &[String]) -> Result<(), cli::error::CliError> {
                     // verdict 不是 OK 表示接收端校验失败/中断，文件没真正送达；
                     // 不能静默 exit 0（AI 与脚本靠退出码判成败）。交给上层按运行错误返回非 0。
                     if r.verdict != "OK" {
-                        return Err(cli::error::CliError::Io(io::Error::other(format!(
+                        return Err(cli::error::from_peer_or_io(format!(
                             "发送未完成：verdict={}",
                             r.verdict
-                        ))));
+                        )));
                     }
                 }
                 Err(e) => {
@@ -1056,7 +1089,8 @@ fn run(args: &[String]) -> Result<(), cli::error::CliError> {
                             println!("SEND QUEUED path={} reason={}", p.display(), e);
                         }
                     } else {
-                        return Err(e.into());
+                        // 对端拒绝（untrusted/版本/BUSY）走 exit 3，网络类错误仍是 1
+                        return Err(cli::error::from_peer_or_io(e.to_string()));
                     }
                 }
             }
@@ -1852,12 +1886,26 @@ fn run(args: &[String]) -> Result<(), cli::error::CliError> {
             } else {
                 println!("FLUSH done={} skipped={}", done, skipped);
             }
+            // 一条都没补成功、却有跳过的：定时补发脚本必须能靠退出码发现「没进展」，
+            // 否则永远 exit 0，用户以为队列在自动消化。至少补成一条就算有进展（0）。
+            if done == 0 && skipped > 0 {
+                return Err(cli::error::from_peer_or_io(format!(
+                    "补发未成功：{skipped} 条仍留在队列"
+                )));
+            }
             Ok(())
         }
-        "trust" => {
-            trust_cmd(args)?;
-            Ok(())
-        }
+        "trust" => match trust_cmd(args) {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                let m = e.to_string();
+                if let Some(rest) = m.strip_prefix(USAGE_MARK) {
+                    Err(cli::error::CliError::Usage(rest.to_string()))
+                } else {
+                    Err(e.into())
+                }
+            }
+        },
         "help" => {
             // `tc help <cmd>` 给单命令详情；裸 `tc` / `tc help` 才给总帮助。
             let pos = positionals(args);

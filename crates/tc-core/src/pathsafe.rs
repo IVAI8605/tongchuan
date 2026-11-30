@@ -5,8 +5,9 @@ const ILLEGAL_CHARS: &[char] = &['<', '>', ':', '"', '/', '\\', '|', '?', '*'];
 
 // Windows 保留设备名，带扩展名也算（con.txt 同样非法），所以按点号前的词干判断。
 const RESERVED_NAMES: &[&str] = &[
-    "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
-    "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+    "con", "prn", "aux", "nul", "conin$", "conout$", "com1", "com2", "com3", "com4", "com5",
+    "com6", "com7", "com8", "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8",
+    "lpt9",
 ];
 
 const MAX_SEGMENT_LEN: usize = 255; // ext4 / APFS / NTFS 的通用上限
@@ -55,11 +56,14 @@ fn check_segment(seg: &str) -> Result<(), String> {
     if seg.ends_with('.') || seg.ends_with(' ') {
         return Err(format!("trailing dot or space: {seg}"));
     }
+    // Win32 会把组件里的尾随空格/点当无意义剥掉，`con .txt` 的 stem 是 `con `（带空格），
+    // 精确比较会漏。这里先 trim 掉尾部空格再比对，堵住 `con .txt` / `nul .log` 这类绕过。
     let stem = seg
         .to_ascii_lowercase()
         .split('.')
         .next()
         .unwrap_or("")
+        .trim_end()
         .to_string();
     if RESERVED_NAMES.contains(&stem.as_str()) {
         return Err(format!("reserved device name: {seg}"));

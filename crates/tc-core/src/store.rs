@@ -420,12 +420,10 @@ impl PartFile {
     /// 在已打开的写句柄上直接设置修改时间。失败只忽略——时间不对不等于数据错，
     /// 与 Store::apply_mtime 的「写不进去只记日志」口径一致。
     fn apply_mtime_handle(&mut self) {
-        if self.mtime < 0 {
-            return;
-        }
-        if let Some(f) = self.file.as_mut() {
-            let when = UNIX_EPOCH + std::time::Duration::from_secs(self.mtime as u64);
-            let _ = f.set_times(fs::FileTimes::new().set_modified(when));
+        if let Some(when) = safe_mtime(self.mtime) {
+            if let Some(f) = self.file.as_mut() {
+                let _ = f.set_times(fs::FileTimes::new().set_modified(when));
+            }
         }
     }
 
@@ -505,6 +503,30 @@ impl PartFile {
         Ok(())
     }
 
+    /// 收尾前把数据和目录项真正刷到盘。
+    /// 为什么必须：`flush()` 对未套 BufWriter 的 `File` 是空操作，`hard_link/rename`
+    /// 只保证「名字出现」，不保证「内容已落稳」。掉电/掉盘时可能出现「正式文件名在、
+    /// 内容却为 0 或半截」——UI 和历史都记成功，用户以为存好了，实际丢了。
+    /// 句柄可能已被 close_handles 关掉（每块写完都关），这时按路径重开只为 fsync。
+    fn sync_before_finalize(&mut self) -> io::Result<()> {
+        let synced = if let Some(f) = self.file.as_ref() {
+            f.sync_all()
+        } else if self.reopen_safe {
+            File::open(&self.path).and_then(|f| f.sync_all())
+        } else {
+            // SAF：数据由宿主直接写进正式文档，Rust 侧拿不到可 fsync 的句柄
+            Ok(())
+        };
+        synced?;
+        // 目录项也要 fsync，否则改名/建链后掉电，目录里可能看不到这个文件（best-effort）
+        if let Some(dir) = self.path.parent() {
+            if let Ok(d) = File::open(dir) {
+                let _ = d.sync_all();
+            }
+        }
+        Ok(())
+    }
+
     /// 校验通过后才改成正式文件名；同名时加 (n)，默认永不覆盖。
     ///
     /// 不覆盖必须由「落盘」本身保证，不能只靠先 `exists()` 再 `rename`：两个会话可能同时
@@ -512,6 +534,8 @@ impl PartFile {
     /// 这里先用 `hard_link`（目标已存在则失败，同一文件系统上原子）占住名字再删源；
     /// 文件系统不支持硬链接时退回 rename（极少数，且此时仍在会话级 PathClaims 保护下）。
     pub fn finalize(&mut self, final_path: &Path) -> io::Result<PathBuf> {
+        // 先把数据/目录项刷盘，再改正式名——避免「名字在、内容没落稳」被当成功
+        self.sync_before_finalize()?;
         let mut target = unique_path(final_path);
         for _ in 0..1000 {
             match std::fs::hard_link(&self.path, &target) {
@@ -544,6 +568,8 @@ impl PartFile {
     /// 任何一步失败都不会让用户原有的文件消失；新文件放不到原名时把旧文件改回去，
     /// 最多是这次传输失败，不会丢数据。
     pub fn finalize_aside(&mut self, final_path: &Path) -> io::Result<PathBuf> {
+        // 同上：改名让位前先把新文件内容刷盘
+        self.sync_before_finalize()?;
         if final_path.exists() {
             let aside = unique_path(final_path);
             fs::rename(final_path, &aside)?;
@@ -648,10 +674,12 @@ impl Store for PathStore {
     /// v0.19：改名的目标文件名可能因同名让位而带 `(n)`，所以按调用方传回的真实路径写时间。
     /// 文件不存在说明这是 SAF 的伪标识，静默跳过，避免安卓端日志被警告刷满。
     fn apply_mtime(&mut self, final_path: &Path, mtime: i64) {
-        if mtime < 0 || !final_path.is_file() {
+        if !final_path.is_file() {
             return;
         }
-        let when = UNIX_EPOCH + std::time::Duration::from_secs(mtime as u64);
+        let Some(when) = safe_mtime(mtime) else {
+            return;
+        };
         let times = fs::FileTimes::new().set_modified(when);
         let result = OpenOptions::new()
             .write(true)
@@ -687,7 +715,24 @@ pub fn unique_path(path: &Path) -> PathBuf {
             return candidate;
         }
     }
-    path.with_file_name(format!("{}-{}", stem, std::process::id()))
+    // 兜底：原写法直接返回 `{stem}-{pid}`，不检查是否已被占用。finalize_aside 用 rename 会把
+    // 已存在的同名文件静默覆盖（违反「绝不覆盖」）。这里带上纳秒并**循环确认不存在**才返回。
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    for k in 0..1000u32 {
+        let name = match ext {
+            Some(e) => format!("{stem} ({}-{nanos}-{k}).{e}", std::process::id()),
+            None => format!("{stem} ({}-{nanos}-{k})", std::process::id()),
+        };
+        let candidate = path.with_file_name(name);
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    // 极端情况下仍找不到：返回一个极不可能存在的名字，让上层 create/hard_link 报错而非覆盖
+    path.with_file_name(format!("{stem}-{}-{nanos}-x", std::process::id()))
 }
 
 /// 读整个 .tcpart 做校验时用；单独留个函数是为了让测试也能验证位图内容。
@@ -695,6 +740,22 @@ pub fn read_map_text(path: &Path) -> io::Result<String> {
     let mut s = String::new();
     File::open(path)?.read_to_string(&mut s)?;
     Ok(s)
+}
+
+/// 对端可控的 mtime 若超出可表示范围（如 i64::MAX），`UNIX_EPOCH + Duration::from_secs` 在
+/// Windows（FILETIME u64）上会溢出并 panic。这里把时间钳到 [0, 现在+10 年]，
+/// 负数或异常大值直接返回 None（跳过写回），绝不 panic。
+fn safe_mtime(mtime: i64) -> Option<std::time::SystemTime> {
+    if mtime < 0 {
+        return None;
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()?
+        .as_secs();
+    const TEN_YEARS: u64 = 10 * 365 * 24 * 3600;
+    let secs = (mtime as u64).min(now.saturating_add(TEN_YEARS));
+    UNIX_EPOCH.checked_add(std::time::Duration::from_secs(secs))
 }
 
 #[cfg(test)]

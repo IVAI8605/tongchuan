@@ -3,6 +3,45 @@
 > 面向使用者的变更记录。时间用 24 小时制、精确到分钟，同一版本只保留一条。
 > 早期开发历史与逐次验证台账保留在私有归档仓库，本文件只保留结论性内容。
 
+## v1.6.1 — 2026-12-01
+
+> v1.6.0 发布后第三轮（对抗性 + 契约 + 存储/CLI）子代理审查的修复批次；协议仍 `0.20`。
+> 重点：**未鉴权内存耗尽（预认证 DoS）**、单会话无读超时、清单块数放大、CLI 退出码契约、finalize 不 fsync。
+
+- 修复（协议 · 预认证 DoS，高危）：首包 `Hello` 是在**信任判定之前**读的，原来允许 64MiB 控制消息 →
+  任意主机连上就声明 64MiB，接收端立即预分配并阻塞，64 并发 ≈ 4GiB，OOM 是 abort 兜不住。
+  新增 `read_message_capped` + `MAX_SMALL_MESSAGE_LEN=64KiB`，Hello/Done/ACK/数据连接首包都走小上限。
+- 修复（协议 · 单会话无读超时，高危）：`tc recv` / Android `startReceiver` 的接收路径整条没设读超时，
+  一条只连不发（或发长度前缀不发正文）的静默连接会把接收 worker 永久卡死，只能重启 App。
+  单会话控制流补 30s 读超时，数据连接 accept 后也补超时。
+- 修复（协议 · 清单块数放大）：`validate_bounds` 以「各文件 size 之和」为准（原来只信 `totalBytes`，
+  可填 0 绕过）；`MAX_BLOCKS_PER_FILE` 从 16M 降到 1.1M、`MAX_TOTAL_BLOCKS` 从 64M 降到 6M；
+  拒绝 `totalBytes != sum(size)` 的不一致清单。几 KB 的恶意清单不再能撑出 ~1GiB 请求表。
+- 修复（CLI · 退出码契约）：`PeerRejected(3)`/`Config(4)` 以前是死代码，untrusted/版本/BUSY 全归 exit 1。
+  新增 `classify_peer_rejection`：对端永久拒绝 → exit 3，脚本可区分「重试没用」与「网络抖动」。
+- 修复（CLI · 用法错应 exit 2）：`trust` 未知 action / 缺指纹、端口越界（如 `host:65536`）、空 `--dir`
+  原先都返回 exit 1，改为 exit 2（命令写错≠运行失败）。
+- 修复（CLI · 非 UTF-8 参数崩溃）：`env::args()` 遇非 UTF-8 直接 panic（exit 101 + 吐 rustc 路径），
+  Linux 文件名是字节串会踩到；改 `args_os + lossy`，给出可读错误而非崩溃。
+- 修复（CLI · flush 假成功）：一条都没补成功却 exit 0；改为 `done==0 && skipped>0` 时非 0。
+- 修复（存储 · 数据安全）：`finalize`/`finalize_aside` 落盘前补 `fsync`（数据+目录项）。
+  原来 `flush()` 对未缓冲 File 是空操作，`hard_link/rename` 只保证「名字在」，掉电可能「名字在、内容空/半截」被当成功。
+- 修复（存储 · 防覆盖）：`unique_path` 兜底名 `{stem}-{pid}` 不检查是否已存在，`finalize_aside` 用 rename 会静默覆盖；
+  改为带纳秒并循环确认不存在才返回。
+- 修复（存储 · mtime 溢出）：对端可控的 `mtime` 若为 `i64::MAX`，`UNIX_EPOCH + Duration` 在 Windows 上会 panic；
+  新增 `safe_mtime` 钳到 [0, now+10 年]，异常值跳过写回。
+- 修复（安全 · /api/send 外泄面）：原来只挡 identity_dir，默认 `browse_roots` 为空时 config.toml（含明文 pair_code）、
+  queue、日志仍可被外发到对端。改为无条件拒绝 identity/config 数据目录/queue/log 四个敏感目录。
+- 修复（安全 · 登录 DoS）：登录限流原来是单一全局桶，任一主机每分钟刷 10 次就能让管理员一直 429；
+  改为按来源 IP 分桶。
+- 修复（安全 · 日志注入）：用户可控的 `to`/路径/指纹带 `\t\r\n` 会注入伪造日志行；`DaemonState::log` 统一把控制字符换空格。
+- 修复（安全 · 路径/队列）：`sanitize_relative` 的 Windows 保留名补 `conin$/conout$` 且先 trim 尾部空格（`con .txt` 绕过）；
+  队列文件改 0600（可能含 pair_code）。
+- 质量门禁（增补）：`tests/cli.rs` 新增 4 组真跑 `tc` 二进制的退出码契约测试
+  （用法错=2、untrusted=3、非 UTF-8 不 panic、成功=0）——补上「178 全绿挡不住 main.rs 退出码翻译」的缺口。
+- 验证：NAS `cargo test --workspace` 全绿（182 项）、`bash scripts/gate.sh` → GATE PASS；
+  三端 1.6.1 重出并逐个校验；fpk 装 NAS 运行、Android 装真机、Windows NSIS 构建。
+
 ## v1.6.0 — 2026-11-30
 
 > 分模块代码审查 + 二轮安全/并发复审后的质量修复批次，本版定版号 v1.6.0；协议仍 `0.20`。

@@ -272,3 +272,141 @@ fn help_command_targets_one_command() {
     let bare = bin().arg("help").output().unwrap();
     assert!(String::from_utf8_lossy(&bare.stdout).contains("【传输】"));
 }
+
+// ---------------------------------------------------------------------------
+// 退出码契约：这些是「178 全绿」以前挡不住的缺口——库层测了 verdict/verified，
+// 但 main.rs 把结果翻译成进程退出码那段没人真跑 tc 二进制验证。这里补上。
+// 约定：2=用法错；3=对端永久拒绝（untrusted/版本/BUSY）；1=其余运行错误；0=成功。
+// ---------------------------------------------------------------------------
+
+/// 用法类错误必须是 exit 2（脚本据此判断「命令写错了，改参数」而不是「重试」）
+#[test]
+fn usage_errors_exit_2() {
+    let cases: &[&[&str]] = &[
+        &["bogus-command"],
+        &["trust", "bogus-action"],
+        &["trust", "approve"],                                 // 缺指纹
+        &["send", "--to", "127.0.0.1:65536", "--dir", "/tmp"], // 端口越界
+        &["send", "--to", "127.0.0.1:28718", "--dir", ""],     // 空 dir
+        &["send", "--to", "127.0.0.1:abc", "--dir", "/tmp"],   // 端口非数字
+    ];
+    for args in cases {
+        let out = bin().args(*args).output().unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "`tc {}` 应为用法错 exit 2，实际 {:?}",
+            args.join(" "),
+            out.status.code()
+        );
+    }
+}
+
+/// 成功路径 exit 0（冒烟）
+#[test]
+fn version_exits_0() {
+    assert_eq!(
+        bin().arg("version").output().unwrap().status.code(),
+        Some(0)
+    );
+}
+
+/// 非 UTF-8 参数不得 panic（旧实现 env::args() 会 exit 101 并吐 rustc 路径）
+#[cfg(unix)]
+#[test]
+fn non_utf8_arg_does_not_panic() {
+    use std::os::unix::ffi::OsStrExt;
+    let bad = std::ffi::OsStr::from_bytes(b"/tmp/\xff\xfe-not-a-path");
+    let out = bin()
+        .arg("send")
+        .arg("--dir")
+        .arg(bad)
+        .arg("--to")
+        .arg("127.0.0.1:1")
+        .output()
+        .unwrap();
+    assert_ne!(
+        out.status.code(),
+        Some(101),
+        "非 UTF-8 参数不能 panic(101)，实际 stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// 对端永久拒绝（untrusted）必须 exit 3，让脚本能区分「重试没用」与「网络抖动」
+#[test]
+fn peer_rejection_exits_3() {
+    use std::io::Write;
+    // 起一个 closed 信任模式的接收端
+    let dir = std::env::temp_dir().join(format!("tc-exit3-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("dst")).unwrap();
+    let src = dir.join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(src.join("a.txt"), b"hi").unwrap();
+    let port = 28800 + (std::process::id() % 90) as u16;
+    let cfg = dir.join("c.toml");
+    let mut f = std::fs::File::create(&cfg).unwrap();
+    writeln!(f, "alias=\"t\"").unwrap();
+    writeln!(f, "listen=\"127.0.0.1:{port}\"").unwrap();
+    writeln!(f, "manage=\"127.0.0.1:{}\"", port + 1).unwrap();
+    writeln!(f, "destination=\"{}\"", dir.join("dst").display()).unwrap();
+    writeln!(f, "allow=[\"{}\"]", dir.join("dst").display()).unwrap();
+    writeln!(f, "identity_dir=\"{}\"", dir.join("id").display()).unwrap();
+    writeln!(f, "log_dir=\"{}\"", dir.join("logs").display()).unwrap();
+    writeln!(f, "queue_dir=\"{}\"", dir.join("q").display()).unwrap();
+    writeln!(f, "trust_mode=\"closed\"").unwrap();
+    drop(f);
+
+    let mut daemon = bin()
+        .arg("daemon")
+        .arg("--config")
+        .arg(&cfg)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    // 等端口就绪
+    std::thread::sleep(std::time::Duration::from_millis(800));
+
+    // 取接收端指纹，明确走 TLS 直连（不给 --peer-fp 会触发 UDP 发现，而发现听不到 127.0.0.1）
+    let idout = bin()
+        .arg("identity")
+        .arg("--dir")
+        .arg(dir.join("id"))
+        .arg("--json")
+        .output()
+        .unwrap();
+    let idv: serde_json::Value =
+        serde_json::from_slice(&idout.stdout).expect("identity --json 应输出 JSON");
+    let fp = idv["fingerprint"]
+        .as_str()
+        .expect("应有 fingerprint")
+        .to_string();
+
+    let out = bin()
+        .arg("send")
+        .arg("--to")
+        .arg(format!("127.0.0.1:{port}"))
+        .arg("--peer-fp")
+        .arg(&fp)
+        .arg("--dir")
+        .arg(&src)
+        .arg("--identity")
+        .arg(dir.join("sid"))
+        .arg("--history-dir")
+        .arg(dir.join("h"))
+        .output()
+        .unwrap();
+
+    let _ = daemon.kill();
+    let _ = daemon.wait();
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert_eq!(
+        out.status.code(),
+        Some(3),
+        "untrusted 应为 exit 3，实际 {:?}，stderr: {}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

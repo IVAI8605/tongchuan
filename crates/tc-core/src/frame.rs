@@ -9,6 +9,10 @@ pub const HEADER_LEN: usize = 20;
 /// 2026-11-12 由 4 MiB 提到 8 MiB（v0.5.3）：块数减半，位图行数与逐块开销同步减半。
 pub const BLOCK_SIZE: usize = 8 * 1024 * 1024;
 pub const MAX_MESSAGE_LEN: u32 = 64 * 1024 * 1024;
+/// 小控制消息上限：Hello / Done / ACK / VERIFY_OK 本身就几百字节到几 KB。
+/// 为什么单列：首包 Hello 是在**信任判定之前**读的，若不单独限长，任意主机连上就声明
+/// 64MiB，接收端会立即 `vec![0; 64MiB]` 并阻塞等正文 —— 预认证内存耗尽（每连接 64MiB × 并发）。
+pub const MAX_SMALL_MESSAGE_LEN: u32 = 64 * 1024;
 
 fn invalid(msg: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, msg.into())
@@ -131,10 +135,18 @@ pub fn write_message<W: Write + ?Sized, T: Serialize>(w: &mut W, msg: &T) -> io:
 }
 
 pub fn read_message<R: Read + ?Sized, T: DeserializeOwned>(r: &mut R) -> io::Result<T> {
+    read_message_capped(r, MAX_MESSAGE_LEN)
+}
+
+/// 带显式长度上限的控制消息读取。`read_message` 用全局上限；首包等对抗场景用小上限。
+pub fn read_message_capped<R: Read + ?Sized, T: DeserializeOwned>(
+    r: &mut R,
+    max: u32,
+) -> io::Result<T> {
     let mut len = [0u8; 4];
     r.read_exact(&mut len)?;
     let n = u32::from_le_bytes(len);
-    if n > MAX_MESSAGE_LEN {
+    if n > max {
         return Err(invalid("control message too large"));
     }
     let mut buf = vec![0u8; n as usize];

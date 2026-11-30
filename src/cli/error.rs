@@ -38,6 +38,33 @@ impl From<io::Error> for CliError {
     }
 }
 
+/// 把「对端拒绝」类错误识别成 exit 3，其余仍按运行错误（exit 1）。
+/// 为什么需要：untrusted / 配对码错 / 版本不兼容 / BUSY 都是**重试没用**的永久拒绝，
+/// 脚本靠 exit 1 分不清它和「网络抖动」，只能盲目重试。识别依据是接收端在 Busy/Rejected
+/// 里带的 reason 文本（session.rs 里统一以 "receiver is busy: " / "receiver rejected" 开头）。
+pub fn classify_peer_rejection(msg: &str) -> bool {
+    let m = msg.to_ascii_lowercase();
+    const MARKERS: &[&str] = &[
+        "receiver is busy",
+        "receiver rejected",
+        "untrusted",
+        "version mismatch",
+        "版本不兼容",
+        "pair code",
+        "配对码",
+    ];
+    MARKERS.iter().any(|k| m.contains(k))
+}
+
+/// 把任意错误消息包装成合适的分类：对端拒绝 → 3，其余 → 1。
+pub fn from_peer_or_io(msg: String) -> CliError {
+    if classify_peer_rejection(&msg) {
+        CliError::PeerRejected(msg)
+    } else {
+        CliError::Io(io::Error::other(msg))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

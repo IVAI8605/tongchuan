@@ -424,6 +424,19 @@ impl DaemonState {
     }
 
     pub fn log(&self, level: &str, msg: &str) {
+        // 用户可控内容（目标地址、路径、指纹）会拼进日志。若带 \r\n\t 会注入伪造日志行、
+        // 打乱按行/按 tab 的解析，审计失真。这里统一把控制字符换成空格（单一收口点）。
+        let msg: String = msg
+            .chars()
+            .map(|c| {
+                if c == '\t' || c == '\r' || c == '\n' || (c as u32) < 0x20 {
+                    ' '
+                } else {
+                    c
+                }
+            })
+            .collect();
+        let msg = msg.as_str();
         // 低于当前级别的行直接丢：内存与磁盘都不留，免得「调试关了日志还在涨」
         let rank = log_level_rank(level).unwrap_or(2);
         if rank > self.log_level.load(Ordering::Relaxed) {

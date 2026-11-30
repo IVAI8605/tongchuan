@@ -1,6 +1,6 @@
 use crate::frame::{
-    read_frame, read_full_block, read_message, write_frame, write_message, FrameHeader, FrameType,
-    BLOCK_SIZE,
+    read_frame, read_full_block, read_message, read_message_capped, write_frame, write_message,
+    FrameHeader, FrameType, BLOCK_SIZE, MAX_SMALL_MESSAGE_LEN,
 };
 use crate::hashcache::HashCache;
 use crate::history::FailedFile;
@@ -1873,7 +1873,12 @@ pub fn run_receiver_with_store_gate_streams(
     streams: u8,
 ) -> io::Result<ReceiverReport> {
     let (mut ctrl, peer_addr) = accepter.accept_with_peer()?;
-    let first = read_message::<_, Control>(&mut ctrl)?;
+    // 单会话接收没有 hub 那层超时：一条只连不发（或发长度前缀不发正文）的静默连接
+    // 会把接收 worker 永久卡在 read_exact 上，只能重启 App 才能恢复。这里补首包读超时。
+    // SO_RCVTIMEO 是「每次 read」而非整场累计，后续控制读同样受益，不影响长传输。
+    let _ = ctrl.set_read_timeout(Some(Duration::from_secs(30)));
+    // 首包 Hello 在信任判定之前读，用小上限，避免对端声明 64MiB 预分配把内存吃光。
+    let first = read_message_capped::<_, Control>(&mut ctrl, MAX_SMALL_MESSAGE_LEN)?;
     // 读到 HELLO 说明 TLS 握手已完成，这时取客户端证书才是可靠的
     let peer_fp = ctrl.peer_cert_fingerprint();
     let mut data = AcceptNext { accepter };
@@ -1922,7 +1927,10 @@ impl DataConn for AcceptNext<'_> {
             let mut stream = self
                 .accepter
                 .accept_timeout(Duration::from_secs(DATA_WAIT_SECS))?;
-            let first = match read_message::<_, Control>(&mut stream) {
+            // 数据连接 accept 后同样要限时：第三方静默连接不能把数据连接阶段卡死
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(DATA_WAIT_SECS)));
+            let first = match read_message_capped::<_, Control>(&mut stream, MAX_SMALL_MESSAGE_LEN)
+            {
                 Ok(c) => c,
                 // 连上就断、或一上来就发脏数据：丢掉这一条，不能因为路人毁掉正在谈的会话
                 Err(_) => continue,
@@ -2915,7 +2923,7 @@ impl ReceiverHub {
     }
 
     fn dispatch(&self, mut stream: BoxedStream, peer_addr: Option<String>) -> Option<HubReport> {
-        let first: Control = match read_message(&mut stream) {
+        let first: Control = match read_message_capped(&mut stream, MAX_SMALL_MESSAGE_LEN) {
             Ok(c) => c,
             // 连上就断、或一上来就不是控制消息：直接丢弃，不占会话名额
             Err(_) => return None,

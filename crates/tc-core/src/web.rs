@@ -145,18 +145,35 @@ struct SettingsResp {
 
 /// 写设置单独限流：管理页只监听局域网，避免被同网段反复刷配置。
 struct RateLimit {
-    hits: Mutex<Vec<i64>>,
+    /// 按「来源键」分桶：登录用来源 IP，其余用空串（等价原来的单一全局桶）。
+    /// 以前是一份全局计数，任一主机每分钟刷 10 次登录就能让管理员一直 429（登录 DoS）。
+    hits: Mutex<HashMap<String, Vec<i64>>>,
 }
 
 impl RateLimit {
+    fn new() -> Self {
+        Self {
+            hits: Mutex::new(HashMap::new()),
+        }
+    }
+    /// 全局桶（写设置/发送等，不区分来源）
     fn allow(&self) -> bool {
+        self.allow_key("")
+    }
+    /// 按来源键限流：每键 60 秒内最多 10 次
+    fn allow_key(&self, key: &str) -> bool {
         let now = now_secs();
-        let mut h = self.hits.lock().unwrap_or_else(|e| e.into_inner());
-        h.retain(|t| now - *t < 60);
-        if h.len() >= 10 {
+        let mut map = self.hits.lock().unwrap_or_else(|e| e.into_inner());
+        // 顺带清理过期键，避免被大量不同 IP 撑大内存
+        map.retain(|_, v| {
+            v.retain(|t| now - *t < 60);
+            !v.is_empty()
+        });
+        let e = map.entry(key.to_string()).or_default();
+        if e.len() >= 10 {
             return false;
         }
-        h.push(now);
+        e.push(now);
         true
     }
 }
@@ -530,13 +547,9 @@ pub fn serve(
     auth: Arc<WebAuth>,
 ) -> io::Result<()> {
     let listener = TcpListener::bind(addr)?;
-    let limit = Arc::new(RateLimit {
-        hits: Mutex::new(Vec::new()),
-    });
+    let limit = Arc::new(RateLimit::new());
     // 登录单独限流：与写设置/发送分开计数，避免爆破登录把正常操作也一起限死。
-    let auth_limit = Arc::new(RateLimit {
-        hits: Mutex::new(Vec::new()),
-    });
+    let auth_limit = Arc::new(RateLimit::new());
     // 并发连接上限：每连接一线程，未鉴权即可建连，必须设上限防止线程/内存被耗尽。
     const MAX_CONN: usize = 128;
     let active = Arc::new(AtomicUsize::new(0));
@@ -672,7 +685,12 @@ fn handle(
         return handle_setup(stream, state, auth, &body, peer);
     }
     if method == "POST" && path == "/api/login" {
-        return handle_login(stream, state, auth, auth_limit, &body);
+        // 登录限流按来源 IP 分桶，单个来源刷爆不影响其他管理员登录
+        let peer_key = stream
+            .peer_addr()
+            .map(|a| a.ip().to_string())
+            .unwrap_or_default();
+        return handle_login(stream, state, auth, auth_limit, &body, &peer_key);
     }
 
     let authed = auth.session_valid(&headers);
@@ -767,9 +785,10 @@ fn handle_login(
     auth: &WebAuth,
     limit: &RateLimit,
     body: &[u8],
+    peer_key: &str,
 ) -> io::Result<()> {
-    // 登录限流：密码爆破的第一道闸。按来源速率限制（10 次/分钟），超限直接 429。
-    if !limit.allow() {
+    // 登录限流：密码爆破的第一道闸。按来源 IP 限速（10 次/分钟），超限直接 429。
+    if !limit.allow_key(peer_key) {
         state.log("warn", "管理页登录被限流");
         return write_response(
             &mut stream,
@@ -949,23 +968,38 @@ fn route(
             // v1.4.1：支持一次发多个路径（桌面端把拖入的文件/目录合成一批）。
             // 新页面传 `paths` 数组；老脚本只传单个 `path`，两者都收，语义一致。
             let paths = send_paths_from(&v);
-            // 安全闸：/api/send 不能变成「发送任意本机文件」的通道。每个源路径必须在
-            // 配置的 browse_roots 内（若配置了），且绝不能落在身份目录（私钥 / manage.pwd / 信任表）下。
+            // 安全闸：/api/send 不能变成「发送任意本机文件」的通道。
+            //   1) 源路径若配了 browse_roots 就必须在里面；
+            //   2) 无论有没有配 browse_roots，都绝不允许发送本应用的敏感目录——
+            //      identity_dir（私钥/manage.pwd/信任表）、config.toml 所在的数据目录
+            //      （含明文 pair_code）、queue_dir（含 pair_code）、log_dir（含审计日志）。
+            // 之前只挡了 identity_dir，默认 browse_roots 为空时其余敏感文件仍可被外发，
+            // 等于把「谁能连我」的凭据送到对端。
             {
-                let (roots, ident_dir) = {
+                let (roots, mut denied) = {
                     let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
-                    (cfg.browse_roots.clone(), cfg.identity_dir.clone())
+                    let mut d = vec![
+                        cfg.identity_dir.clone(),
+                        cfg.queue_dir.clone(),
+                        cfg.log_dir.clone(),
+                    ];
+                    if let Some(parent) = state.config_path.parent() {
+                        d.push(parent.to_path_buf());
+                    }
+                    (cfg.browse_roots.clone(), d)
                 };
-                let ident_canon = ident_dir
-                    .canonicalize()
-                    .unwrap_or_else(|_| ident_dir.clone());
+                // 统一 canonical，避免 ../ 或符号链接绕过；canonical 失败就保留原样再比
+                let denied: Vec<std::path::PathBuf> = denied
+                    .drain(..)
+                    .map(|d| d.canonicalize().unwrap_or(d))
+                    .collect();
                 for p in &paths {
                     let canon = p.canonicalize().unwrap_or_else(|_| p.clone());
-                    if canon.starts_with(&ident_canon) {
+                    if denied.iter().any(|d| canon.starts_with(d)) {
                         return (
                             403,
                             "text/plain",
-                            b"forbidden: identity dir is not sendable\n".to_vec(),
+                            b"forbidden: sensitive app dir is not sendable\n".to_vec(),
                         );
                     }
                     if !roots.is_empty() && !within_roots(p, &roots) {
@@ -1310,9 +1344,7 @@ mod tests {
         cfg.pair_code = Some("secret123".into());
         (
             Arc::new(DaemonState::new(cfg, dir.join("config.toml")).unwrap()),
-            RateLimit {
-                hits: Mutex::new(Vec::new()),
-            },
+            RateLimit::new(),
         )
     }
 
@@ -1421,9 +1453,7 @@ mod tests {
         let (st, lim) = fixture("concurrent");
         let st2 = st.clone();
         let h = std::thread::spawn(move || {
-            let lim2 = RateLimit {
-                hits: Mutex::new(Vec::new()),
-            };
+            let lim2 = RateLimit::new();
             call(
                 &st2,
                 "POST",
