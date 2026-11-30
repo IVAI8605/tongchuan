@@ -212,6 +212,19 @@ impl PartFile {
                 }
             }
         }
+        // 续传长度自洽检查（不再按对端声明的 size 预分配，理由见下）：
+        // 块一律按绝对偏移写，所以「已收块的最大下标」对应的文件长度是必须存在的下界。
+        // 若半成品被截断（len < 下界）或异常变大（len > 声明），放弃续传、清空位图重头收；
+        // 数据安全由收尾全量哈希校验兜底，绝不把可能缺块的半成品当可续传。
+        if !received.is_empty() {
+            let max_recv = received.iter().copied().max().unwrap_or(0) as u64;
+            let need_len = ((max_recv + 1) * BLOCK_SIZE as u64).min(entry.size);
+            let len = file.metadata()?.len();
+            if len > entry.size || len < need_len {
+                received.clear();
+                map_usable = false;
+            }
+        }
         // 位图不可用时先重写头：否则新的追加行会接在 "DONE" 或旧块号后面，
         // 下次启动解析仍然失败，看起来像「每次都要重传」。
         // v0.22：单块小文件不续传，连位图都不建——位图只在多块续传时才有价值，
@@ -231,19 +244,9 @@ impl PartFile {
             )
         };
 
-        if received.is_empty() {
-            // 预分配到最终大小，这样按块号 seek 写入不会留下空洞。
-            // SAF 的 fd 未必支持 ftruncate，失败不算错：每块都按绝对偏移写，写完最后一块大小自然就对了。
-            let _ = file.set_len(entry.size);
-        } else {
-            let len = file.metadata()?.len();
-            if len != entry.size {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "part file size does not match manifest; refusing to resume",
-                ));
-            }
-        }
+        // 不按对端声明的 size 预分配：那会让一个 8TiB 的恶意声明在非稀疏文件系统
+        // （exFAT / 部分 FUSE/SAF 后端）上直接写满磁盘。块按绝对偏移写、最后一块写完整文件
+        // 长度自然正确；续传的长度自洽性已在上面按「已收块下界」单独校验。
 
         Ok(Self {
             path: label,
@@ -815,6 +818,42 @@ mod tests {
             blake3,
             block_hashes,
         }
+    }
+
+    /// v1.6.2：不再按对端声明 size 预分配（防非稀疏文件系统被 8TiB 声明写满盘）。
+    /// 这条测试守住两件事：① 不预分配也能正确续传（按绝对偏移写，缺块按位图补齐）；
+    /// ② 半成品被截断到「已收块下界」以下时，必须放弃续传、全量重收，绝不把缺块半成品当可续传。
+    #[test]
+    fn resume_without_preallocation_and_discard_on_truncation() {
+        let dir = std::env::temp_dir().join(format!("tc-noprealloc-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let size = BLOCK_SIZE as u64 * 2 + 10; // 三块：8MiB / 8MiB / 10 字节
+        let entry = sample_entry(size);
+        let part = dir.join("a.bin.tcpart");
+
+        // 第一场：乱序写块 0 与块 2，中间留洞；不预分配
+        {
+            let mut p = PartFile::open(&part, &entry).unwrap();
+            p.write_block(0, &vec![7u8; BLOCK_SIZE]).unwrap();
+            p.write_block(2, &vec![7u8; 10]).unwrap();
+            assert_eq!(p.missing(), vec![1u32], "乱序写完应只缺块 1");
+        }
+        // 重开续传：长度自洽（max 已收块=2 的下界 = 全文件长度），只缺块 1
+        {
+            let p = PartFile::open(&part, &entry).unwrap();
+            assert_eq!(p.missing(), vec![1u32], "未预分配也必须能续传，只缺中间块");
+        }
+        // 把半成品截断到 1KiB：低于已收块下界 → 判定不可信，放弃续传、三块全缺
+        {
+            let f = fs::OpenOptions::new().write(true).open(&part).unwrap();
+            f.set_len(1024).unwrap();
+        }
+        {
+            let p = PartFile::open(&part, &entry).unwrap();
+            assert_eq!(p.missing().len(), 3, "被截断的半成品必须放弃续传、全量重收");
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// 极老发送端的清单没有块哈希：整文件 root 校验必须过，不能被「块数对不上 entry.block_hashes」误杀。

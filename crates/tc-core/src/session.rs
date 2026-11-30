@@ -1234,7 +1234,21 @@ pub fn run_sender_with_device_control_opts(
                 return Err(io_err(block_size_reject_reason(block_size)));
             }
         }
-        Control::Busy { reason } => return Err(io_err(format!("receiver is busy: {reason}"))),
+        Control::Busy { reason } => {
+            // reason 可能是 untrusted / 版本不兼容 / 配对码错——这些是「重试没用」的永久拒绝，
+            // 一律叫 busy 会让人误以为是并发占用、越重试越没用。按语义分开措辞。
+            let rl = reason.to_ascii_lowercase();
+            let permanent = rl.contains("untrusted")
+                || rl.contains("pair")
+                || rl.contains("version")
+                || reason.contains("不兼容")
+                || reason.contains("配对")
+                || reason.contains("版本");
+            if permanent {
+                return Err(io_err(format!("对端拒绝：{reason}")));
+            }
+            return Err(io_err(format!("receiver is busy: {reason}")));
+        }
         other => return Err(io_err(format!("unexpected hello reply: {other:?}"))),
     }
 
