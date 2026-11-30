@@ -386,6 +386,12 @@ fn listen_ports_each(
                             SocketAddr::V4(v4) => *v4.ip(),
                             SocketAddr::V6(_) => continue,
                         };
+                        // port 来自对端公告、完全不可信：填 0 或 99999 会让设备列表里
+                        // 出现点了必然失败的条目，还会被用来做地址诱导。
+                        // 只接受常规端口范围（排除 0 与特权端口），不合格就整条丢弃。
+                        if !(1024..=65534).contains(&a.port) {
+                            continue;
+                        }
                         let addr = format!("{ip}:{}", a.port);
                         on_peer(
                             &Peer {

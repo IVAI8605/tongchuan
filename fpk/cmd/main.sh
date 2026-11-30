@@ -83,7 +83,11 @@ log_level = "info"
 #   open   = 同网段发现即可传（免鉴权，仅自用/排障，公开分发不要用）
 trust_mode = "${TRUST_MODE}"
 streams = 4
-hash_cache = true
+# 哈希缓存默认关（与核心默认一致）。开启后，落点文件「大小不变 + mtime 秒级不变」时
+# 会直接采信旧指纹判为已存在而跳过传输 —— cp -p 覆盖、从备份还原、同秒内重写都会命中，
+# 结果是接收端少文件、发送端 verdict 仍是 OK，属静默漏传，与「绝不丢数据」红线冲突。
+# 确实想要速度的用户可在管理页/配置里显式打开，风险自负。
+hash_cache = false
 CFG
     chmod 600 "${CFG}"
 fi

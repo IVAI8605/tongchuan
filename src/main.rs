@@ -543,6 +543,17 @@ fn discover_fp_for(to: &str) -> Option<(String, String)> {
     probe_peer_for(to).matched
 }
 
+/// 没给 --peer-fp 时，用发现到的指纹做 TOFU 固定，并且**必须**告诉用户固定了谁。
+/// 指纹来自 UDP 公告、未经验证：静默固定等于把「第一次见到的公告」当成真理，
+/// 同网段攻击者在探测窗口内抢先广播一条就能冒充目标地址。让用户看见名字和指纹，
+/// 才有机会发现「这台不是我认识的那台」。
+fn tofu_fp_for(to: &str) -> Option<String> {
+    let (fp, name) = discover_fp_for(to)?;
+    let short: String = fp.chars().take(16).collect();
+    eprintln!("提示: 未给 --peer-fp，改用发现到的「{name}」指纹 {short}… 走 TLS");
+    Some(fp)
+}
+
 /// 只比主机部分：对端公告用的端口与用户手填的端口可能不一致（同一台机器的不同入口）。
 fn endpoint_host(addr: &str) -> &str {
     addr.rsplit_once(':').map(|(h, _)| h).unwrap_or(addr)
@@ -1101,7 +1112,7 @@ fn run(args: &[String]) -> Result<(), cli::error::CliError> {
             let to = normalize_to(&value(args, "--to")?)?;
             let peer_fp = match opt(args, "--peer-fp") {
                 Some(f) => Some(f),
-                None => discover_fp_for(&to).map(|(fp, _)| fp),
+                None => tofu_fp_for(&to),
             };
             let pair_code = opt(args, "--pair-code");
             let ident = if peer_fp.is_some() {
@@ -1276,7 +1287,8 @@ fn run(args: &[String]) -> Result<(), cli::error::CliError> {
             // 否则会对着强制 TLS 的对端重复踩同一个 EOF
             let peer_fp = match rec.peer_fp.clone() {
                 Some(f) => Some(f),
-                None => discover_fp_for(&rec.to).map(|(fp, _)| fp),
+                // 队列补发是无人值守路径，更容易「悄悄固定错设备」——同样要提示
+                None => tofu_fp_for(&rec.to),
             };
             // 重发同样要带本机证书，否则 closed 模式的接收端会把重发当成陌生设备
             let ident = if peer_fp.is_some() {

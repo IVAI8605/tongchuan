@@ -12,7 +12,15 @@ $verLine = Select-String -Path $manifest -Pattern '^version = "([^"]+)"' | Selec
 if (-not $verLine) { throw "Cargo.toml 里找不到 version" }
 $ver = $verLine.Matches[0].Groups[1].Value
 
-# 1) 出 tc.exe（Windows 目标；CARGO_TARGET_DIR 优先）
+# 1) 出 tc.exe
+# 产物目录必须与 .cargo/config.toml 的 target-dir 一致，否则脚本找不到 tc.exe 直接抛错。
+# config.toml 把 target-dir 指向 AI/_tool/build/tongchuan-target（项目目录含中文，
+# ring 的 ar 处理不了，所以不能落在项目内 target/）。环境变量 CARGO_TARGET_DIR 优先。
+$buildRoot = Split-Path -Parent (Split-Path -Parent $root)
+$targetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path (Join-Path $buildRoot '_tool') 'build/tongchuan-target' }
+$targetDir = [System.IO.Path]::GetFullPath($targetDir)
+$env:CARGO_TARGET_DIR = $targetDir
+
 $cargo = (Get-Command cargo -ErrorAction SilentlyContinue).Source
 if (-not $cargo) { $cargo = Join-Path $env:USERPROFILE '.cargo\bin\cargo.exe' }
 Push-Location $root
@@ -20,9 +28,10 @@ try {
     & $cargo build --release -p tongchuan
     if ($LASTEXITCODE -ne 0) { throw "cargo build 失败（exit=$LASTEXITCODE）" }
 } finally { Pop-Location }
-$built = Join-Path $root 'target/release/tc.exe'
-if ($env:CARGO_TARGET_DIR) { $built = Join-Path $env:CARGO_TARGET_DIR 'release/tc.exe' }
-if (-not (Test-Path $built)) { throw "找不到构建产物 $built" }
+$built = Join-Path $targetDir 'release/tc.exe'
+if (-not (Test-Path $built)) {
+    throw "找不到构建产物 $built（target-dir=$targetDir，请核对 .cargo/config.toml 与 CARGO_TARGET_DIR）"
+}
 
 # 2) 自动 copy 到 Tauri resources 并校验版本（只覆盖 tc.exe，不删别的）
 New-Item -ItemType Directory -Force -Path $binDir | Out-Null

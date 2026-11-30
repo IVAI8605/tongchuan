@@ -20,10 +20,18 @@
 
 ### Windows 常驻启动（零可见窗口）
 
-- 一律走 `wscript.exe //B //Nologo scripts\start-hidden.vbs`（登录 Run 键、桌面/开始菜单快捷方式、安装器装完启动都用它）。
-- 不要再用 `powershell.exe -WindowStyle Hidden` 直接拉托盘：powershell 是控制台程序，会先建控制台窗口再隐藏，屏幕上仍闪一下（2026-11-15 实测，计划任务里也能看到 `DAEMON_PID ...` 闪过）。
-- `start-hidden.vbs` 用 `WshShell.Run cmd, 0, False`，窗口从创建起就是隐藏的；文件以 UTF-16LE 带 BOM 保存（VBScript 按 ANSI 读会弄乱中文路径）。
-- 自动化会话里必须常驻时（会话结束会回收子进程），用一次性计划任务执行上面这条 wscript 命令，跑完把任务删掉。
+**现行做法（v0.21 起）：Tauri 桌面壳 `windows-gui/` 负责，不再用 VBS。**
+壳进程以 `CREATE_NO_WINDOW` 拉起 sidecar `bin\tc.exe daemon`，并把 daemon 绑进
+Job Object（`KILL_ON_JOB_CLOSE`），壳退出时 daemon 一并结束，不留孤儿。
+
+- 启动入口：桌面/开始菜单快捷方式、安装器装完启动，都指向 `tongchuan-desktop.exe`。
+- 历史说明：`scripts/windows/start-hidden.vbs` 已在提交 `0512770` 删除，
+  `send-hidden.vbs` 更早就删了。**如果你的记忆或旧文档还提到这两个文件，那是过期信息。**
+- 仍然成立的经验：不要用 `powershell.exe -WindowStyle Hidden` 拉常驻进程——
+  powershell 是控制台程序，会先建控制台窗口再隐藏，屏幕上仍闪一下（2026-11-15 实测）。
+  若将来确实需要 VBS 方案，必须 `WshShell.Run cmd, 0, False` 且文件存成 UTF-16LE 带 BOM
+  （VBScript 按 ANSI 读会弄乱中文路径）——但当前代码路径不涉及。
+- 自动化会话里必须常驻时（会话结束会回收子进程），用一次性计划任务执行启动命令，跑完把任务删掉。
 
 ### 文档入口
 

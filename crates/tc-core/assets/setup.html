@@ -25,10 +25,10 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline
 <div class="card">
   <div class="mark" aria-hidden="true">通</div>
   <h1>设置管理密码</h1>
-  <p>首次使用，为这台设备的通传管理页设一个密码（至少 4 位）。以后打开管理页都要登录；忘了可删除数据目录里的 manage.pwd 重新设置。</p>
+  <p>首次使用，为这台设备的通传管理页设一个密码（至少 8 位）。以后打开管理页都要登录；忘了可删除数据目录里的 manage.pwd 重新设置。</p>
   <form onsubmit="event.preventDefault();go()">
     <label for="p1">新密码</label>
-    <input id="p1" type="password" placeholder="至少 4 位" autofocus autocomplete="new-password">
+    <input id="p1" type="password" placeholder="至少 8 位" autofocus autocomplete="new-password">
     <label for="p2">再输一次</label>
     <input id="p2" type="password" placeholder="确认密码" autocomplete="new-password">
     <button type="submit">设置并进入</button>
@@ -39,7 +39,7 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline
 <script>
 async function go(){
   var a=document.getElementById("p1").value,b=document.getElementById("p2").value,m=document.getElementById("msg");
-  if(a.length<4){m.textContent="密码至少 4 位";return}
+  if(a.length<8){m.textContent="密码至少 8 位";return}
   if(a!==b){m.textContent="两次输入不一致";return}
   var r=await fetch("/api/setup",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({password:a})});
   var j={};try{j=await r.json()}catch(e){}

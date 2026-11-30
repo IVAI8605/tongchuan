@@ -868,6 +868,12 @@ fn write_response(
         "HTTP/1.1 {code} {reason}\r\nContent-Type: {ctype}; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\n",
         payload.len()
     );
+    // 安全响应头：管理页监听 0.0.0.0，同网段任何人都能打开登录页。
+    // 当前页面全部数据都过 esc()/textContent，没有可利用的 XSS，但 CSP 是「将来有人写错」时的
+    // 最后一道闸——现在没有洞正是加它的最好时机。页面用内联脚本与内联样式，unsafe-inline 免不了，
+    // 但 default-src 'none' 仍能挡住外连、框架嵌套与 base 劫持。
+    head.push_str("Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\n");
+    head.push_str("X-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\n");
     if let Some(c) = set_cookie {
         head.push_str(&format!("Set-Cookie: {c}\r\n"));
     }

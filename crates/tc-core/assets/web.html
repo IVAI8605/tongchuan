@@ -220,9 +220,6 @@ details[open] summary::after{content:"－"}
     <div class="item" style="flex:1 1 260px"><span class="label">设备别名</span><input type="text" id="setAlias" style="width:100%"></div>
     <button id="save">保存</button>
   </div>
-  <div class="row mt">
-    <div class="item" style="flex:1"><label><input type="checkbox" id="setAuto"> 自动接收（已配对设备）</label></div>
-  </div>
   <p class="hint" id="saveMsg">修改后立即生效，写入配置文件。</p>
   <div class="guide-entry">
     <div><strong>第一次用通传？</strong><p class="hint">三步说明发送、接收和配对，随时可以再看。</p></div>
@@ -253,6 +250,16 @@ details[open] summary::after{content:"－"}
 <script>
 function esc(s){return String(s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
 function ts(v){var d=new Date(v*1000);return d.toLocaleString('zh-CN',{hour12:false})}
+// 统一的接口调用：会话失效（daemon 重启后内存里的 session 清空）时后端回 401 纯文本，
+// 直接 r.json() 会抛异常落到 catch，页面只显示「接口不可用」——用户看不出该重新登录。
+// 这里统一拦截 401 并跳回登录页，其余非 2xx 也转成异常交给调用方 catch。
+function api(url,opts){
+  return fetch(url,opts).then(function(r){
+    if(r.status===401){ location.reload(); throw new Error('unauthorized') }
+    if(!r.ok) throw new Error('HTTP '+r.status)
+    return r
+  })
+}
 function fill(id,v){document.getElementById(id).textContent=v}
 function rows(target,list,cols,empty){
   var el=document.getElementById(target);
@@ -262,17 +269,16 @@ function rows(target,list,cols,empty){
 function status(){
   // 接口字段一律 snake_case（与 /api/history、/api/trust 保持一致），
   // 这里写成 camelCase 会拿到 undefined：时长显示 NaN、勾选框永远打不上勾
-  fetch('/api/status').then(function(r){return r.json()}).then(function(s){
+  api('/api/status').then(function(r){return r.json()}).then(function(s){
     fill('ver','v'+s.version+' · 在线');fill('alias',s.alias);fill('listen',s.listen);
     fill('uptime',Math.floor(s.uptime_secs/60)+' 分钟');fill('fp',s.fingerprint.slice(0,16)+'…');
     fill('current',s.current?'正在接收':'监听中，等待连接');
     rows('peers',s.peers.map(function(p){return [p.name,p.addr,ts(p.last_seen)]}),3);
     document.getElementById('setAlias').value=s.alias;
-    document.getElementById('setAuto').checked=s.auto_accept;
   }).catch(function(){fill('ver','接口不可用')})
 }
 function history(){
-  fetch('/api/history').then(function(r){return r.json()}).then(function(h){
+  api('/api/history').then(function(r){return r.json()}).then(function(h){
     // 旧历史行没有来源/落点，按空值显示为「—」，不能因为缺字段就整行不显示
     rows('history',h.slice().reverse().map(function(e){
       var src=e.peer_name||'—';
@@ -283,12 +289,12 @@ function history(){
   })
 }
 function logs(){
-  fetch('/api/logs').then(function(r){return r.json()}).then(function(l){
+  api('/api/logs').then(function(r){return r.json()}).then(function(l){
     fill('logs',l.length?l.map(function(x){return ts(x[0])+' ['+x[1]+'] '+x[2]}).join('\n'):'暂无')
   })
 }
 function trust(){
-  fetch('/api/trust').then(function(r){return r.json()}).then(function(t){
+  api('/api/trust').then(function(r){return r.json()}).then(function(t){
     fill('trustMode','当前模式：'+t.mode+(t.mode==='open'?'（排障用，未信任设备也可发送，切换已记日志）':'（只放行信任表内的设备）'));
     var el=document.getElementById('trust');
     if(!t.peers.length){
@@ -314,7 +320,7 @@ function trust(){
   }).catch(function(){fill('trustMode','信任接口不可用')})
 }
 function postTrust(body,msg){
-  fetch('/api/trust',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
+  api('/api/trust',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
     .then(function(r){return r.json()}).then(function(j){
       fill(msg||'trustMsg',j.ok?(j.message||'已生效'):(j.error||'未生效'))
       trust()
@@ -341,14 +347,14 @@ document.getElementById('approve').addEventListener('click',function(){
   postTrust({action:'approve',fp:fp,alias:document.getElementById('newAlias').value.trim()})
 })
 document.getElementById('save').addEventListener('click',function(){
-  fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({alias:document.getElementById('setAlias').value,autoAccept:document.getElementById('setAuto').checked})})
+  api('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({alias:document.getElementById('setAlias').value})})
     .then(function(r){fill('saveMsg',r.ok?'已保存':'保存失败')})
 })
 // ---- 发送区（v0.10）：设备来自 /api/status，目录浏览走 /api/fs，进度轮询 /api/send/status ----
 var sendPeers=[],browseCur='',browseParent='',lastSend=null
 function loadTargets(){
-  fetch('/api/status').then(function(r){return r.json()}).then(function(s){
+  api('/api/status').then(function(r){return r.json()}).then(function(s){
     var keep=document.getElementById('sendTarget').value
     sendPeers=s.peers||[]
     var el=document.getElementById('sendTarget')
@@ -363,7 +369,7 @@ function browse(p){
   document.getElementById('browseMask').style.display='block'
   box.style.display='block'
   fill('browsePath','正在读取…')
-  fetch('/api/fs?path='+encodeURIComponent(p||'')).then(function(r){return r.json()}).then(function(j){
+  api('/api/fs?path='+encodeURIComponent(p||'')).then(function(r){return r.json()}).then(function(j){
     if(j.error){fill('browsePath','读取失败');fill('sendMsg','目录读取失败：'+j.error+'（可直接在输入框手输路径）');return}
     browseCur=j.path||''
     // 上级路径直接用后端算好的 parent：前端自己截字符串会在「D:\」这类根路径上截错
@@ -418,7 +424,7 @@ function startSend(addr,fp,paths,force){
   var payload={to:addr,fp:fp,paths:paths}
   if(pair)payload.pairCode=pair
   if(force)payload.force=true
-  fetch('/api/send',{method:'POST',headers:{'Content-Type':'application/json'},
+  api('/api/send',{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify(payload)})
     .then(function(r){return r.json()}).then(function(j){
       if(j.ok){
@@ -431,7 +437,7 @@ function startSend(addr,fp,paths,force){
     }).catch(function(){fill('sendMsg','请求失败')})
 }
 function sendStatus(){
-  fetch('/api/send/status').then(function(r){return r.json()}).then(function(j){
+  api('/api/send/status').then(function(r){return r.json()}).then(function(j){
     var box=document.getElementById('sendProgress'),retry=document.getElementById('sendRetry')
     if(!j){box.style.display='none';retry.style.display='none';return}
     box.style.display='block'
@@ -450,7 +456,7 @@ document.getElementById('sendReload').addEventListener('click',function(){
   // 先给即时反馈：发现要等一个广播周期，没有提示会像按钮坏了（v0.13.1 修）
   el.innerHTML='<option value="">正在发现设备（最多 6 秒）…</option>'
   fill('sendMsg','正在监听局域网内的设备公告…')
-  fetch('/api/discover').then(function(r){return r.json()}).then(function(list){
+  api('/api/discover').then(function(r){return r.json()}).then(function(list){
     if(!list||!list.length){
       fill('sendMsg','未发现设备：确认对端已开启接收、与本品在同一局域网，且防火墙放行 UDP 28718')
     }else{
@@ -522,19 +528,19 @@ function pairRender(j){
   pairTimer=setInterval(pairTick,1000)
 }
 function pairLoad(){
-  fetch('/api/pair').then(function(r){return r.json()}).then(pairRender)
+  api('/api/pair').then(function(r){return r.json()}).then(pairRender)
     .catch(function(){fill('pairMsg','配对接口不可用')})
 }
 document.getElementById('pairGen').addEventListener('click',function(){
   var addr=document.getElementById('pairAddr').value.trim()
-  fetch('/api/pair',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({addr:addr})})
+  api('/api/pair',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({addr:addr})})
     .then(function(r){return r.json()}).then(function(j){
       if(j.ok){fill('pairMsg','二维码已生成，旧码已失效；给对方扫即可');pairRender(j)}
       else{fill('pairMsg','生成失败：'+(j.reason||'未知原因'))}
     }).catch(function(){fill('pairMsg','请求失败')})
 })
 document.getElementById('pairRevoke').addEventListener('click',function(){
-  fetch('/api/pair/revoke',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})
+  api('/api/pair/revoke',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})
     .then(function(r){return r.json()}).then(function(j){
       document.getElementById('pairBox').style.display='none'
       if(pairTimer){clearInterval(pairTimer);pairTimer=null}
@@ -544,8 +550,8 @@ document.getElementById('pairRevoke').addEventListener('click',function(){
 document.getElementById('secToggle').addEventListener('click',function(){var b=document.getElementById('secBody');var open=b.style.display!=='none';b.style.display=open?'none':'';this.textContent=open?'展开':'收起'});
 document.getElementById('qrTop').addEventListener('click',function(){var b=document.getElementById('secBody');b.style.display='';document.getElementById('secToggle').textContent='收起';if(!document.getElementById('pairQr').innerHTML){document.getElementById('pairGen').click()}setTimeout(function(){var pb=document.getElementById('pairBox');if(pb)pb.scrollIntoView({behavior:'smooth',block:'center'})},150)});
 var _sm=document.getElementById('strictMode');
-if(_sm){fetch('/api/settings').then(function(r){return r.json()}).then(function(j){_sm.checked=(j.trust_mode==='closed')}).catch(function(){});
-_sm.addEventListener('change',function(){fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({trustMode:_sm.checked?'closed':'open'})}).then(function(r){return r.json()}).then(function(){fill('trustMode','模式：'+(_sm.checked?'严格配对（closed）':'开放（open，发现即可传）'))}).catch(function(){})});}
+if(_sm){api('/api/settings').then(function(r){return r.json()}).then(function(j){_sm.checked=(j.trust_mode==='closed')}).catch(function(){});
+_sm.addEventListener('change',function(){api('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({trustMode:_sm.checked?'closed':'open'})}).then(function(r){return r.json()}).then(function(){fill('trustMode','模式：'+(_sm.checked?'严格配对（closed）':'开放（open，发现即可传）'))}).catch(function(){})});}
 status();history();logs();trust();loadTargets();sendStatus();pairLoad()
 setInterval(status,3000);setInterval(function(){history();logs();trust()},10000);setInterval(sendStatus,1000)
 </script>

@@ -349,8 +349,11 @@ fn install_shell_menu() {
         return;
     }
     for p in &peers {
-        // 指纹只记前 8 位（与界面/日志的脱敏口径一致），完整 64 位不落日志文件
-        let fp_short = &p.fp[..p.fp.len().min(8)];
+        // 指纹只记前 8 位（与界面/日志的脱敏口径一致），完整 64 位不落日志文件。
+        // 必须按「字符」截而不是按字节：p.fp 来自同网段任意设备的 UDP 公告，未经验证，
+        // 若第 8 个字节正好落在多字节字符中间（如 "中中中" 9 字节，第 8 字节在第三个字内部），
+        // 字节切片会 panic —— 而下面真正的白名单校验 is_valid_fp 在这之后才执行，挡不住它。
+        let fp_short: String = p.fp.chars().take(8).collect();
         menu_debug(&format!("peer addr={} fp={} name={}", p.addr, fp_short, p.name));
     }
     for i in 0..4 {

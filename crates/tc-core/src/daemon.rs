@@ -10,7 +10,18 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
+/// 日志/历史的默认保留窗口（天）。实际窗口读配置的 `log_days`，这里只是缺省值。
 pub const LOG_WINDOW_SECS: i64 = 2 * 24 * 3600;
+
+/// 按配置的 log_days 换算成秒。配置写 0 或负数时退回默认 2 天，
+/// 避免「设为 0」把所有日志立刻过滤掉、看起来像日志丢了。
+fn log_window_secs(days: i64) -> i64 {
+    if days > 0 {
+        days.saturating_mul(24 * 3600)
+    } else {
+        LOG_WINDOW_SECS
+    }
+}
 
 /// 同目录下的临时文件名（带 pid，避免并发写撞车），用于「写临时文件 + rename」的原子替换。
 pub(crate) fn tmp_sibling(path: &Path) -> PathBuf {
@@ -56,6 +67,10 @@ pub struct Config {
     /// 允许写入的目录白名单；destination 必须在其中，否则拒绝启动
     pub allow: Vec<PathBuf>,
     pub pair_code: Option<String>,
+    /// 已废弃（v1.6.3）：这个开关从来没接进信任判定，放行只看 trust_mode + 信任表 + 配对码。
+    /// 留着只为兼容老配置文件的字段，读写都不再影响行为，管理页也不再展示。
+    /// 别重新启用它——要放开陌生设备请改 trust_mode = "open"。
+    #[serde(default)]
     pub auto_accept: bool,
     /// 信任策略：closed（默认，只放行信任表内的设备）| open（排障/老设备过渡，切换必须留日志）
     pub trust_mode: String,
@@ -337,6 +352,25 @@ impl SendJob {
     }
 }
 
+/// history 轮询只读尾部这么多字节。窗口是 2 天，正常使用下 2MiB 足够覆盖。
+const HISTORY_TAIL_BYTES: u64 = 2 * 1024 * 1024;
+
+/// 读文件尾部（最多 max 字节）。文件比 max 小就整份读。
+/// 从中间截断时第一行可能是半行，直接丢掉——JSON 解析会失败，调用方本来也 filter_map 掉。
+fn read_tail(path: &Path, max: u64) -> io::Result<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = fs::File::open(path)?;
+    let len = f.metadata()?.len();
+    let start = len.saturating_sub(max);
+    if start > 0 {
+        f.seek(SeekFrom::Start(start))?;
+    }
+    let mut buf = Vec::new();
+    f.take(max).read_to_end(&mut buf)?;
+    // 非 UTF-8 边界（截断在多字节字符中间）时用 lossy，坏行会被 JSON 解析过滤掉
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
 pub struct DaemonState {
     pub config: Mutex<Config>,
     pub config_path: PathBuf,
@@ -360,6 +394,9 @@ pub struct DaemonState {
     log_level: AtomicU8,
     /// 日志文件大小上限，同样用原子量避免在 log() 里取 config 锁；0 = 不轮转
     log_max_bytes: AtomicU64,
+    /// 日志/历史保留窗口（秒），由配置 log_days 换算。用原子量是为了 log() 与
+    /// recent_logs() 不必去抢 config 锁（前者常在已持锁路径里调用）。
+    log_window_secs: AtomicU64,
     /// 配置落盘的串行化锁。以前是在持有 config 锁的状态下直接 save()，
     /// 磁盘慢/被占用时会把所有只读配置的请求（状态页、发送、信任）一起卡住。
     /// 现在改成：拿 config 锁只做内存修改并克隆一份，释放后再拿这把锁落盘，
@@ -381,6 +418,7 @@ impl DaemonState {
         let configured = config.log_level.clone();
         let rank = log_level_rank(&configured);
         let max_bytes = config.log_max_bytes;
+        let window = log_window_secs(config.log_days).max(0) as u64;
         let state = Self {
             config: Mutex::new(config),
             config_path,
@@ -396,6 +434,7 @@ impl DaemonState {
             pair: Arc::new(crate::pair::PairTokens::new()),
             log_level: AtomicU8::new(rank.unwrap_or(2)),
             log_max_bytes: AtomicU64::new(max_bytes),
+            log_window_secs: AtomicU64::new(window),
             config_save: Mutex::new(()),
         };
         if rank.is_none() {
@@ -447,7 +486,7 @@ impl DaemonState {
             let mut lines = self.log_lines.lock().unwrap_or_else(|e| e.into_inner());
             lines.push((ts, level.into(), msg.into()));
             // 内存里只保留窗口内的行，磁盘上的旧行不删
-            let cutoff = ts - LOG_WINDOW_SECS;
+            let cutoff = ts - self.window_secs() as i64;
             lines.retain(|(t, _, _)| *t >= cutoff);
         }
         if let Ok(mut f) = OpenOptions::new()
@@ -464,6 +503,11 @@ impl DaemonState {
 
     /// 超过大小上限就把 daemon.log 改名成 daemon_<YYYYMMDD-HHmm>.log，再新建一份继续写。
     /// 只改名不删除（规范 #21）；同一分钟内重复触发时文件名追加序号，不覆盖既有归档。
+    /// 当前生效的日志/历史保留窗口（秒）。
+    fn window_secs(&self) -> u64 {
+        self.log_window_secs.load(Ordering::Relaxed)
+    }
+
     fn rotate_if_needed(&self) {
         let limit = self.log_max_bytes.load(Ordering::Relaxed);
         if limit == 0 {
@@ -503,7 +547,7 @@ impl DaemonState {
     }
 
     pub fn recent_logs(&self) -> Vec<(i64, String, String)> {
-        let cutoff = now_secs() - LOG_WINDOW_SECS;
+        let cutoff = now_secs() - self.window_secs() as i64;
         // 优先读磁盘，这样进程重启后日志仍在（2 天窗口）
         let mut out = Vec::new();
         if let Ok(text) = fs::read_to_string(&self.log_path) {
@@ -542,8 +586,11 @@ impl DaemonState {
     }
 
     pub fn recent_history(&self) -> Vec<HistoryEntry> {
-        let cutoff = now_secs() - LOG_WINDOW_SECS;
-        if let Ok(text) = fs::read_to_string(&self.history_path) {
+        let cutoff = now_secs() - self.window_secs() as i64;
+        // 只读文件尾部：history.jsonl 是只增的，管理页每 10 秒轮询一次，
+        // 每次都全量 read_to_string 会随使用年限线性变慢（一年后每次轮询读几十 MB，
+        // 再丢掉绝大部分）。窗口只关心最近 2 天，读尾部 2MiB 足够覆盖。
+        if let Ok(text) = read_tail(&self.history_path, HISTORY_TAIL_BYTES) {
             return text
                 .lines()
                 .filter_map(|l| serde_json::from_str::<HistoryEntry>(l).ok())
@@ -654,6 +701,48 @@ fn tail_lines(path: &Path, n: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// log_days 以前是死配置（窗口硬编码 2 天）。这条守住它真的接线了：
+    /// 设 7 天就该按 7 天过滤，设 0 退回默认而不是「把日志全滤掉」。
+    #[test]
+    fn log_days_actually_controls_the_window() {
+        assert_eq!(log_window_secs(2), 2 * 24 * 3600);
+        assert_eq!(log_window_secs(7), 7 * 24 * 3600);
+        assert_eq!(
+            log_window_secs(0),
+            LOG_WINDOW_SECS,
+            "0 应退回默认，不能变成窗口 0"
+        );
+        assert_eq!(log_window_secs(-5), LOG_WINDOW_SECS, "负数同理");
+    }
+
+    /// v1.6.3：history 轮询改成只读尾部。守住三点：小文件整份读、大文件只读尾部、
+    /// 从中间截断产生的半行/半个多字节字符不能让函数报错（坏行由调用方 JSON 解析过滤）。
+    #[test]
+    fn read_tail_reads_only_the_end_and_tolerates_a_cut_character() {
+        let dir = std::env::temp_dir().join(format!("tc-tail-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("h.jsonl");
+
+        // 小文件：整份返回
+        fs::write(&p, "aaa\nbbb\n").unwrap();
+        assert_eq!(read_tail(&p, 1024).unwrap(), "aaa\nbbb\n");
+
+        // 大文件：只返回尾部 max 字节，且必须是结尾那段
+        let body = "x".repeat(1000) + "\nTAILMARK\n";
+        fs::write(&p, &body).unwrap();
+        let got = read_tail(&p, 20).unwrap();
+        assert!(got.ends_with("TAILMARK\n"), "应只读尾部，实际拿到 {got:?}");
+        assert!(got.len() <= 20);
+
+        // 截断点落在多字节字符中间：不能 panic/报错，用 lossy 兜住
+        fs::write(&p, "开头".repeat(50)).unwrap(); // 每字 3 字节，共 300 字节
+        let got = read_tail(&p, 100).unwrap(); // 100 不是 3 的倍数，必然切在字中间
+        assert!(!got.is_empty(), "截在多字节字符中间也要能返回内容");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn destination_outside_allow_list_is_rejected() {

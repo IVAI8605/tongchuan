@@ -18,7 +18,10 @@ $projectRoot = Split-Path -Parent (Split-Path -Parent $here)
 # 为什么不传 -Target：此刻 APK 还没生成，带目标会被判「本次发版包缺同名 .sha256」而必然
 # FAIL（实测 2026-11-13 20:20）。打包完成后本脚本自己写 .sha256 并校验，见文件末尾。
 # 为什么检查器缺失只警告：非本机环境可能没有 pwsh 7，硬阻断会让该环境无法出包。
-$specCheck = Join-Path (Split-Path -Parent $projectRoot) 'tools\spec-check\check-spec.ps1'
+# 项目根是 <AI>/tongchuan/src，检查器在 <AI>/_tool/spec-check/，要上溯两层。
+# 旧写法只上溯一层（<AI>/tongchuan/tools/...），路径不存在 → 检查从未真正跑过，
+# 而日志里只是一句 Write-Warning，很容易被忽略。这是发版前唯一的规范闸门，不能静默跳过。
+$specCheck = Join-Path (Split-Path -Parent (Split-Path -Parent $projectRoot)) '_tool\spec-check\check-spec.ps1'
 if ((Get-Command pwsh -ErrorAction SilentlyContinue) -and (Test-Path -LiteralPath $specCheck)) {
     & pwsh -NoProfile -File $specCheck -Project $projectRoot -Name '通传' -IssuesOnly
     if ($LASTEXITCODE -ne 0) {
@@ -27,7 +30,10 @@ if ((Get-Command pwsh -ErrorAction SilentlyContinue) -and (Test-Path -LiteralPat
     }
 }
 else {
-    Write-Warning '未找到 pwsh 或规范检查脚本，跳过发版前检查'
+    Write-Host "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!" -ForegroundColor Yellow
+    Write-Host "WARN: 未找到 pwsh 或规范检查脚本，发版前规范检查被跳过！" -ForegroundColor Yellow
+    Write-Host "      期望路径: $specCheck" -ForegroundColor Yellow
+    Write-Host "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!" -ForegroundColor Yellow
 }
 
 # 不写死本机路径：JAVA_HOME 未设时依次看 PATH 里的 java 与用户目录下的 jdk-*

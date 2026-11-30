@@ -62,9 +62,11 @@ pub fn run(opts: &DiagOptions) -> io::Result<PathBuf> {
             report.push_str(&format!("传输监听：{}\n", cfg.listen));
             report.push_str(&format!("管理页：{}\n", cfg.manage));
             report.push_str(&format!("信任模式：{}\n", cfg.trust_mode));
+            // 这个字段已废弃：它不参与信任判定，报「开/关」会让人误以为能控制放行。
+            // 诊断报告要如实说清楚实际生效的是什么。
             report.push_str(&format!(
-                "自动接收：{}\n",
-                if cfg.auto_accept { "开" } else { "关" }
+                "自动接收：已废弃（此开关不影响放行；实际放行由信任模式 = {} 与信任表决定）\n",
+                cfg.trust_mode
             ));
             report.push_str(&format!(
                 "配对码：{}\n",
