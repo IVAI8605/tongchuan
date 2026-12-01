@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>通传更新</title>
+<style>
+  :root {
+    --bg: #f7f8fa;
+    --card: #ffffff;
+    --text: #1b1f24;
+    --muted: #6b7280;
+    --line: #e5e7eb;
+    --accent: #2563eb;
+    --accent-weak: #dbeafe;
+    --warn: #b45309;
+    --err: #b91c1c;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #17191c;
+      --card: #1f2226;
+      --text: #e8eaed;
+      --muted: #9aa0a6;
+      --line: #2f3337;
+      --accent: #7aa2ff;
+      --accent-weak: #1e2a44;
+      --warn: #f0b429;
+      --err: #ff8080;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: var(--bg); color: var(--text);
+    font: 13px/1.55 "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
+    display: flex; flex-direction: column;
+    user-select: none;
+  }
+  header {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 12px 16px 6px;
+  }
+  header h1 { font-size: 15px; margin: 0; font-weight: 600; }
+  #close {
+    border: 0; background: transparent; color: var(--muted); font-size: 18px;
+    cursor: pointer; line-height: 1; padding: 2px 6px; border-radius: 6px;
+  }
+  #close:hover { background: var(--line); color: var(--text); }
+  main { padding: 0 16px 12px; display: flex; flex-direction: column; gap: 10px; flex: 1; min-height: 0; }
+  .versions { display: flex; gap: 16px; color: var(--muted); font-size: 12px; }
+  .versions b { color: var(--text); font-weight: 600; }
+  .status { color: var(--muted); min-height: 20px; }
+  .status.warn { color: var(--warn); }
+  .status.err { color: var(--err); white-space: pre-wrap; }
+  .notes {
+    flex: 1; min-height: 90px; overflow: auto;
+    background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+    padding: 10px 12px; white-space: pre-wrap; word-break: break-word;
+    font-size: 12.5px; user-select: text;
+  }
+  .progress-wrap { display: none; gap: 8px; align-items: center; }
+  .progress-wrap.show { display: flex; }
+  .bar { flex: 1; height: 8px; border-radius: 999px; background: var(--line); overflow: hidden; }
+  .bar > i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+  #pct { width: 42px; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
+  footer { display: flex; gap: 8px; flex-wrap: wrap; padding: 0 16px 16px; }
+  button.btn {
+    border: 1px solid var(--line); background: var(--card); color: var(--text);
+    padding: 7px 14px; border-radius: 8px; cursor: pointer; font-size: 13px;
+  }
+  button.btn:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  button.primary:hover { filter: brightness(1.08); }
+  button.hidden { display: none; }
+  .spacer { flex: 1; }
+</style>
+</head>
+<body>
+<header>
+  <h1>通传更新</h1>
+  <button id="close" title="关闭">×</button>
+</header>
+<main>
+  <div class="versions">
+    <span>当前 <b id="cur">-</b></span>
+    <span id="latest-wrap" class="hidden">最新 <b id="latest">-</b></span>
+  </div>
+  <div id="status" class="status">正在检查更新…</div>
+  <div id="notes" class="notes" hidden></div>
+  <div id="progress-wrap" class="progress-wrap">
+    <div class="bar"><i id="bar"></i></div>
+    <span id="pct">0%</span>
+  </div>
+</main>
+<footer>
+  <button id="install" class="btn primary hidden">立即更新</button>
+  <button id="later" class="btn hidden">稍后</button>
+  <button id="retry" class="btn hidden">重试</button>
+  <span class="spacer"></span>
+  <button id="mirror" class="btn hidden">123 网盘下载</button>
+  <button id="page" class="btn hidden">发布页</button>
+</footer>
+<script>
+const invoke = (cmd, args) => window.__TAURI__.core.invoke(cmd, args || {});
+const listen = (evt, cb) => window.__TAURI__.event.listen(evt, e => cb(e.payload));
+
+let info = null;          // 最近一次检查结果
+let downloading = false;
+
+const $ = id => document.getElementById(id);
+const show = (el, on) => el.classList.toggle('hidden', !on);
+
+function setStatus(text, kind) {
+  const el = $('status');
+  el.textContent = text;
+  el.className = 'status' + (kind ? ' ' + kind : '');
+}
+
+function render(v) {
+  info = v;
+  $('cur').textContent = v.current || '-';
+  if (v.latest) {
+    $('latest').textContent = v.latest;
+    show($('latest-wrap'), true);
+  }
+  show($('mirror'), !!v.mirror);
+  show($('page'), !!v.page);
+
+  if (v.error) {
+    setStatus(v.error, 'err');
+    show($('install'), false);
+    show($('later'), false);
+    show($('retry'), true);
+    return;
+  }
+  show($('retry'), false);
+  if (!v.available) {
+    setStatus('已经是最新版本。');
+    show($('install'), false);
+    show($('later'), false);
+    show($('notes'), false);
+    return;
+  }
+  $('notes').textContent = v.notes || '（这个版本没有写更新说明）';
+  show($('notes'), true);
+  if (v.portable) {
+    setStatus('发现新版本 ' + v.latest + '。当前是免安装版，请用下面的按钮手动下载覆盖。', 'warn');
+    show($('install'), false);
+    show($('later'), false);
+    return;
+  }
+  const size = v.bytes ? (v.bytes / 1048576).toFixed(1) + ' MB' : '';
+  setStatus('发现新版本 ' + v.latest + (size ? '（' + size + '）' : '') + '，点「立即更新」开始下载。');
+  show($('install'), true);
+  show($('later'), true);
+}
+
+async function check(force) {
+  setStatus('正在检查更新…');
+  show($('install'), false);
+  show($('later'), false);
+  try {
+    render(await invoke('update_check', { force: !!force }));
+  } catch (e) {
+    setStatus('检查失败：' + e, 'err');
+    show($('retry'), true);
+  }
+}
+
+async function start() {
+  if (downloading) return;
+  downloading = true;
+  show($('install'), false);
+  show($('later'), true);
+  $('later').textContent = '取消';
+  $('progress-wrap').classList.add('show');
+  $('bar').style.width = '0%';
+  $('pct').textContent = '0%';
+  setStatus('正在下载…');
+  try {
+    await invoke('update_start');
+  } catch (e) {
+    downloading = false;
+    setStatus('下载没能开始：' + e, 'err');
+  }
+}
+
+function done() {
+  downloading = false;
+  $('later').textContent = '稍后';
+  $('progress-wrap').classList.remove('show');
+}
+
+$('close').onclick = () => invoke('update_hide');
+$('retry').onclick = () => check(true);
+$('install').onclick = start;
+$('later').onclick = () => {
+  if (downloading) {
+    invoke('update_cancel');
+    done();
+    setStatus('已取消下载。', 'warn');
+    show($('install'), true);
+    return;
+  }
+  invoke('update_later', { version: info && info.latest ? info.latest : '' });
+};
+$('mirror').onclick = () => info && info.mirror && invoke('update_open', { url: info.mirror });
+$('page').onclick = () => info && info.page && invoke('update_open', { url: info.page });
+
+listen('update-progress', p => {
+  const pct = Math.max(0, Math.min(100, p.pct || 0));
+  $('bar').style.width = pct + '%';
+  const mb = p.total ? (p.total / 1048576).toFixed(1) : '';
+  $('pct').textContent = pct + '%';
+  setStatus('正在下载…' + (mb ? ' 共 ' + mb + ' MB' : ''));
+});
+listen('update-ready', async p => {
+  done();
+  setStatus('下载完成，正在启动安装程序。安装期间通传会退出，装完会自动打开。');
+  try {
+    await invoke('update_install', { installer: p.path });
+  } catch (e) {
+    setStatus('启动安装失败：' + e, 'err');
+  }
+});
+listen('update-error', p => {
+  done();
+  setStatus(String(p && p.message ? p.message : p), 'err');
+  show($('retry'), true);
+  show($('install'), true);
+});
+
+check(false);
+</script>
+</body>
+</html>

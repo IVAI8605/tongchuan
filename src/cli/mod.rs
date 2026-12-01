@@ -9,9 +9,9 @@ mod tests {
     use super::spec::{commands, EXPECTED_NAMES};
 
     #[test]
-    fn spec_exposes_all_thirteen_commands() {
+    fn spec_exposes_all_fourteen_commands() {
         let cmds = commands();
-        assert_eq!(cmds.len(), 13, "现有 13 个命令必须全部登记");
+        assert_eq!(cmds.len(), 14, "现有 14 个命令必须全部登记");
         for name in EXPECTED_NAMES {
             assert!(
                 cmds.iter().any(|c| c.name == *name),

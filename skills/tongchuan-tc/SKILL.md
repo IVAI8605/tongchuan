@@ -24,7 +24,7 @@ description: 用 tc 命令行操作「通传」局域网点对点文件传输工
 - **管理页**：`http://127.0.0.1:28719/`，`/api/health` 匿名可探活（返回 `ok`）。
 - 输出默认 key=value；`--json` 输出 JSON。`--help` 看帮助，`--help-json` 拿完整命令 schema。
 
-## 命令分组（1.6.3）
+## 命令分组（1.7.0）
 
 | 组 | 命令 | 干什么 |
 | --- | --- | --- |
@@ -32,6 +32,7 @@ description: 用 tc 命令行操作「通传」局域网点对点文件传输工
 | 接收 | `recv` `daemon` | 起接收端、起守护进程 |
 | 设备与信任 | `identity` `discover` `trust` | 本机身份、发现设备、信任表管理 |
 | 诊断 | `version` `history` `diag` | 版本、发送历史、诊断导出 |
+| 更新 | `update check` `update download` | 查 GitHub 最新版本、下载本平台安装包（带 SHA-256 校验） |
 
 ## 常用流程
 
@@ -78,6 +79,19 @@ $TC diag --config /vol1/1000/SSD/DSH/AI/tongchuan/config.toml --out <目录>  # 
 ```bash
 $TC recv --listen 0.0.0.0:28718 --dest <落点目录> --identity <身份目录> --trust-mode closed
 ```
+
+### 检查/下载软件更新（1.7.0+）
+
+```bash
+$TC update check                 # UPDATE_CHECK current=1.7.0 latest=1.7.0 available=false ...
+$TC update check --json          # AI 直接消费；含 notes/page/mirror/asset/sha256
+$TC update download --dest /tmp/tc-update --json   # 有新版才下；无新版退出码 1 并说明
+```
+
+- 只查公开仓 `IVAI8605/tongchuan` 的 latest；`--api <url>` 可指向自建镜像或本地假响应（测试用）。
+- 安装包的校验值取 Release 资产自带的 `sha256`，下载后必校验；没有校验值就不自动下载。
+- 安卓/Windows 的安装动作由各端自己做（安卓系统安装器、Windows NSIS 静默安装），CLI 只到「下载并校验」为止。
+- NAS 部署版目前是 **1.6.3**，没有 `update` 子命令；要在这台机器上用，得先升到 1.7.0 的 fpk。
 
 ## 退出码与输出（2026-12-01 实测）
 

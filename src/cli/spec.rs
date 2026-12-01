@@ -22,7 +22,7 @@ pub struct CmdSpec {
 #[cfg(test)]
 pub const EXPECTED_NAMES: &[&str] = &[
     "version", "identity", "send", "dests", "history", "diag", "resend", "recv", "daemon",
-    "discover", "queue", "flush", "trust",
+    "discover", "queue", "flush", "trust", "update",
 ];
 
 // 参数构造简写，避免 13 条定义里重复样板。
@@ -141,7 +141,12 @@ pub static GLOBAL_ARGS: &[ArgSpec] = &[
     flag("--version", "打印版本号"),
 ];
 
-pub static COMMANDS: &[CmdSpec] = &[
+pub static UPDATE_ARGS: &[ArgSpec] = &[
+    val("--dest", false, "安装包下载目录（download 必填）"),
+    val("--api", false, "更新接口地址（测试/镜像自建时用）"),
+];
+
+static COMMANDS: &[CmdSpec] = &[
         CmdSpec {
             name: "version",
             group: "诊断",
@@ -219,6 +224,12 @@ pub static COMMANDS: &[CmdSpec] = &[
             group: "设备与信任",
             usage: "tc trust list|pending|approve FP|revoke FP|rename FP --alias NAME [--identity DIR | --config FILE]",
             args: TRUST_ARGS,
+        },
+        CmdSpec {
+            name: "update",
+            group: "更新",
+            usage: "tc update check [--api URL]\ntc update download --dest DIR [--api URL]",
+            args: UPDATE_ARGS,
         },
     ];
 

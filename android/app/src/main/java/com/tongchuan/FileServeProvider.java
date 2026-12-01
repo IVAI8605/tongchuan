@@ -45,6 +45,19 @@ public class FileServeProvider extends ContentProvider {
     }
 
     /**
+     * 允许读取的根：接收目录（给「最近接收」用）+ 更新缓存目录（给系统安装器读 APK 用）。
+     * 更新包放在应用私有 cache 下，仍然要求 canonical 路径严格包含，别变成任意文件读取口子。
+     */
+    private static boolean allowed(Context ctx, File f) {
+        File base = Dest.current(ctx).getAbsoluteFile();
+        if (within(base, f)) {
+            return true;
+        }
+        File updates = new File(ctx.getCacheDir(), "updates").getAbsoluteFile();
+        return within(updates, f);
+    }
+
+    /**
      * 判断 f 是否真的在 base 目录内。用 canonical 路径 + 目录分隔符比较，
      * 避免 `局域网通传2/…` 这种同前缀的兄弟目录被 startsWith 误判为「在接收目录内」。
      */
@@ -72,11 +85,10 @@ public class FileServeProvider extends ContentProvider {
         if (path.isEmpty()) {
             throw new FileNotFoundException("缺少路径");
         }
-        File base = Dest.current(getContext()).getAbsoluteFile();
         File f = new File(path).getAbsoluteFile();
-        if (!within(base, f)) {
-            // 只认接收目录内的文件；越界一律拒绝，不给出任何信息
-            throw new FileNotFoundException("不在接收目录内");
+        if (!allowed(getContext(), f)) {
+            // 只认接收目录与更新缓存内的文件；越界一律拒绝，不给出任何信息
+            throw new FileNotFoundException("不在允许的目录内");
         }
         return ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY);
     }
@@ -91,8 +103,7 @@ public class FileServeProvider extends ContentProvider {
         if (path.isEmpty()) {
             return "*/*";
         }
-        File base = Dest.current(getContext()).getAbsoluteFile();
-        if (!within(base, new File(path).getAbsoluteFile())) {
+        if (!allowed(getContext(), new File(path).getAbsoluteFile())) {
             return "*/*";
         }
         String name = new File(path).getName();
@@ -120,9 +131,8 @@ public class FileServeProvider extends ContentProvider {
         if (path.isEmpty()) {
             return null;
         }
-        File base = Dest.current(getContext()).getAbsoluteFile();
         File f = new File(path).getAbsoluteFile();
-        if (!within(base, f)) {
+        if (!allowed(getContext(), f)) {
             return null;
         }
         String[] cols = projection != null && projection.length > 0

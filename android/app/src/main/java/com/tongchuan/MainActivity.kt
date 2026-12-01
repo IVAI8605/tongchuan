@@ -18,6 +18,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         controller.onCreate(intent)
+        // v1.7.0：启动静默检查更新（24 小时内只查一次；同版本点过「稍后」不再弹）
+        controller.maybeCheckUpdateOnStart()
         setContent {
             TongchuanTheme {
                 MainScreen(controller)

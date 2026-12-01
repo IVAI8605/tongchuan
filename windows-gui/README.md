@@ -9,12 +9,12 @@
 windows-gui/
 ├── src-tauri/          Tauri 应用（Rust）
 │   ├── Cargo.toml
-│   ├── tauri.conf.json  productName=通传 version=1.6.3 bundle=nsis
+│   ├── tauri.conf.json  productName=通传 version=1.7.0 bundle=nsis
 │   ├── capabilities/    窗口/托盘权限
 │   ├── icons/icon.ico
 │   ├── bin/tc.exe       构建前放入（来自 cargo build -p tongchuan）
 │   └── src/main.rs      托盘 + 窗口 + 启动/停止 daemon
-└── web/index.html       占位前端（窗口实际加载本机 http://127.0.0.1:28719）
+└── web/               index.html 占位前端（窗口实际加载本机 http://127.0.0.1:28719）；update.html 是更新窗口
 ```
 
 ## 构建（在 Windows 构建机）
@@ -27,7 +27,7 @@ copy target\release\tc.exe windows-gui\src-tauri\bin\tc.exe
 # 2) 出安装包（首次会下载 tauri-cli 与依赖）
 cd windows-gui\src-tauri
 npx @tauri-apps\cli@2 build
-# 产物：target\release\bundle\nsis\通传_1.6.3_x64-setup.exe
+# 产物：target\release\bundle\nsis\通传_1.7.0_x64-setup.exe
 ```
 
 ## 形态

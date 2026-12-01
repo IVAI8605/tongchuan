@@ -11,6 +11,7 @@ pub mod frame;
 pub mod hash;
 pub mod hashcache;
 pub mod history;
+pub mod http;
 pub mod manifest;
 pub mod pair;
 pub mod pathsafe;
@@ -22,6 +23,7 @@ pub mod store;
 pub mod tls;
 pub mod transport;
 pub mod trust;
+pub mod update;
 pub mod web;
 
 pub use frame::{FrameHeader, FrameType, BLOCK_SIZE};

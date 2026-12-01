@@ -22,6 +22,9 @@ qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 # rcgen 已间接依赖 time 且已编进构建，这里只是把它提到直接依赖；
 # local-offset 特性用来取本机时区偏移，取不到时回退 UTC。
 time = { version = "0.3", features = ["local-offset"] }
+# 更新检查要校验 GitHub 的证书，但手里只有 rustls 没有公共 CA 根；webpki-roots 是一份
+# 编译进二进制的 Mozilla 根证书表（无运行时依赖），比读系统证书库更可移植。
+webpki-roots = "1"
 
 # blake3 只在 Windows 上开 pure：项目目录含中文，mingw 的 ar 处理中文路径会失败（历史坑）。
 # Linux/Android 用 NDK clang 或系统 cc，没有这个问题，用默认特性即可恢复 SIMD/汇编，

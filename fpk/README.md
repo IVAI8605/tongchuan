@@ -4,7 +4,7 @@
 
 ## 版本
 
-- fpk 版本取自根 `Cargo.toml` 的 `workspace.package.version`（与三端统一；当前 `1.6.3`），可用环境变量 `TC_FPK_VERSION` 覆盖。
+- fpk 版本取自根 `Cargo.toml` 的 `workspace.package.version`（与三端统一；当前 `1.7.0`），可用环境变量 `TC_FPK_VERSION` 覆盖。
 - 内含的 `tc` 二进制取自当前源码的 release 构建。
 
 ## 构建
@@ -25,7 +25,7 @@ python3 fpk/build-fpk.py
   **必须带 `-e <向导env文件>`**：`wizard/install` 里 `wizard_port` 是 `required`，网页安装有向导界面填，CLI 没界面，不传会报 `wizard required field wizard_port not found`（错误码 19000，脚本显示成 `Something wrong with environment variables.`）导致装不上。模板见 [`wizard/install.env.example`](wizard/install.env.example)：
   ```bash
   cp fpk/wizard/install.env.example /tmp/tc-wizard.env   # 按需改端口/模式
-  AI/_tool/bin/fnos-fpk-install -y -e /tmp/tc-wizard.env "$PWD/dist/tongchuan-1.6.3-linux-x64.fpk"
+  AI/_tool/bin/fnos-fpk-install -y -e /tmp/tc-wizard.env "$PWD/dist/tongchuan-1.7.0-linux-x64.fpk"
   ```详见 [飞牛 CLI 安装未签名 FPK 实测](../docs/2026-11-30_飞牛CLI安装未签名FPK实测.md)。
 - **上架应用中心**：提交同一份 fpk；包内不写死任何私有卷路径，默认接收落点在共享文件夹 `tongchuan` 下，符合通用分发。
 

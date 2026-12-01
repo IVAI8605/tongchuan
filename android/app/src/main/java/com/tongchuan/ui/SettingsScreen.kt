@@ -10,6 +10,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -238,6 +239,77 @@ fun SettingsScreen(controller: TcController, onShowGuide: () -> Unit) {
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+            }
+        }
+
+        item {
+            SectionCard(title = "软件更新") {
+                Text(
+                    text = ui.updateStatusText.ifEmpty { "当前版本 v${ui.versionName}" },
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                if (ui.updateAvailable && ui.updateSizeText.isNotEmpty()) {
+                    Text(
+                        text = "安装包约 ${ui.updateSizeText}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (ui.updateDownloading) {
+                    LinearProgressIndicator(
+                        progress = { ui.updateProgress / 100f },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(
+                        text = ui.updateProgressText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (ui.updateError.isNotEmpty()) {
+                    Text(
+                        text = ui.updateError,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = { controller.checkUpdate(true) },
+                        enabled = !ui.updateChecking && !ui.updateDownloading,
+                        modifier = Modifier.weight(1f),
+                    ) { Text(if (ui.updateChecking) "检查中…" else "检查更新") }
+                    when {
+                        ui.updateDownloading -> OutlinedButton(
+                            onClick = { controller.cancelUpdateDownload() },
+                            modifier = Modifier.weight(1f),
+                        ) { Text("取消下载") }
+                        ui.updateReady -> Button(
+                            onClick = { controller.installDownloadedUpdate() },
+                            modifier = Modifier.weight(1f),
+                        ) { Text("安装") }
+                        ui.updateAvailable -> Button(
+                            onClick = { controller.startUpdateDownload() },
+                            modifier = Modifier.weight(1f),
+                        ) { Text("下载更新") }
+                    }
+                }
+                if (ui.updateAvailable || ui.updateError.isNotEmpty()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (ui.updateAvailable) {
+                            TextButton(onClick = { controller.openUpdateDialog() }) { Text("更新说明") }
+                        }
+                        if (ui.updateMirror.isNotEmpty()) {
+                            TextButton(onClick = { controller.openUpdateMirror() }) { Text("123 网盘下载") }
+                        }
+                        if (ui.updatePage.isNotEmpty()) {
+                            TextButton(onClick = { controller.openUpdatePage() }) { Text("发布页") }
+                        }
+                    }
                 }
             }
         }

@@ -8,6 +8,9 @@
 //! 支持把文件/文件夹拖进窗口排队发送；修托盘右键菜单一闪就没。
 //! v1.4.2 新增：右键菜单由桌面端自己维护（按发现到的设备重写注册表，带应用图标），
 //! 命令行 `--send-to` 承接右键调用（GUI 子系统，不会闪黑窗）；管理页支持回车登录。
+//! v1.7.0 新增：托盘「检查更新…」+ 独立更新窗口（下载、校验、静默安装并重启）。
+
+mod update;
 
 use std::ffi::c_void;
 use std::fs::{File, OpenOptions};
@@ -916,7 +919,17 @@ fn main() {
     }
 
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![toast_info, open_toast])
+        .invoke_handler(tauri::generate_handler![
+            toast_info,
+            open_toast,
+            update::update_check,
+            update::update_start,
+            update::update_cancel,
+            update::update_install,
+            update::update_open,
+            update::update_hide,
+            update::update_later
+        ])
         .setup(|app| {
             let handle = app.handle().clone();
             let data = app.path().app_data_dir()?;
@@ -939,6 +952,8 @@ fn main() {
                 dest: dest.clone(),
                 _lock: lock,
             });
+            // 软件内更新：缓存与下载进程号（启动静默检查与窗口手动检查共用）
+            app.manage(update::UpdateState::default());
             // 必须先注册再取：下面 start_daemon 以及托盘菜单都要 state::<Daemon>()
             app.manage(Daemon {
                 child: Mutex::new(None),
@@ -960,6 +975,15 @@ fn main() {
                 .visible(false)
                 .build();
 
+            // 更新窗口：同样先建好藏起来，托盘点「检查更新…」或启动检查发现有新版时再亮
+            let _ = WebviewWindowBuilder::new(app, "update", WebviewUrl::App("update.html".into()))
+                .title("通传更新")
+                .inner_size(560.0, 470.0)
+                .resizable(false)
+                .visible(false)
+                .center()
+                .build();
+
             watch_received(handle.clone(), data.join("logs").join("history.jsonl"));
 
             // 右键菜单交给后台线程：discover 要等 2 秒，别拖慢开窗
@@ -968,13 +992,16 @@ fn main() {
             // 给 daemon 一点启动时间再开窗，避免白屏
             std::thread::sleep(Duration::from_millis(1200));
             open_ui(&handle);
+            // 启动静默检查：6 秒后再查，避开启动高峰；有新版本才亮更新窗口
+            update::startup_check(handle.clone());
 
             let open = MenuItem::with_id(app, "open", "打开管理页", true, None::<&str>)?;
+            let upd = MenuItem::with_id(app, "update", "检查更新…", true, None::<&str>)?;
             let restart = MenuItem::with_id(app, "restart", "重启接收", true, None::<&str>)?;
             let menu_refresh =
                 MenuItem::with_id(app, "menu", "刷新右键菜单", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "退出（停止接收）", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open, &restart, &menu_refresh, &quit])?;
+            let menu = Menu::with_items(app, &[&open, &upd, &restart, &menu_refresh, &quit])?;
 
             let icon = app
                 .default_window_icon()
@@ -988,6 +1015,7 @@ fn main() {
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "open" => open_ui(app),
+                    "update" => update::show_window(app),
                     "restart" => {
                         let d = app.state::<Daemon>();
                         stop_daemon(&d);

@@ -939,6 +939,98 @@ fn send_with_retry(
     }
 }
 
+/// 软件内更新：只做「有没有新版」与「把安装包安全下下来」，安装交给各端自己做。
+/// 事件格式（一行一条，`--json` 时为 JSON）：
+///   UPDATE_CHECK current= latest= available= [platform=] [asset= bytes= sha256= url=] [page= mirror=]
+///   UPDATE_PROGRESS pct= bytes= total=
+///   UPDATE_DOWNLOADED path= sha256= bytes=
+fn update_cmd(args: &[String]) -> Result<(), cli::error::CliError> {
+    let pos = positionals(args);
+    let sub = pos.get(1).map(String::as_str).unwrap_or("");
+    let api = opt(args, "--api");
+    let current = tc_core::update::current_version();
+    let timeout = Duration::from_secs(15);
+    match sub {
+        "check" => {
+            let res = tc_core::update::check(&current, api.as_deref(), timeout);
+            if let Some(err) = res.error.clone() {
+                return Err(cli::error::from_peer_or_io(err));
+            }
+            let mut ev = Event::new("UPDATE_CHECK")
+                .field("current", FieldValue::Text(current.as_string()))
+                .field("available", FieldValue::Bool(res.available));
+            if let Some(v) = res.latest_version() {
+                ev = ev.field("latest", FieldValue::Text(v.as_string()));
+            }
+            if let Some(kind) = tc_core::update::AssetKind::for_current_platform() {
+                ev = ev.field("platform", FieldValue::Text(kind.label().to_string()));
+                if let Some(a) = res.asset_for(kind) {
+                    ev = ev
+                        .field("asset", FieldValue::Text(a.name.clone()))
+                        .field("bytes", FieldValue::Num(a.size))
+                        .field("url", FieldValue::Text(a.url.clone()));
+                    if let Some(sha) = &a.sha256 {
+                        ev = ev.field("sha256", FieldValue::Text(sha.clone()));
+                    }
+                }
+            }
+            if let Some(rel) = &res.release {
+                ev = ev.field("page", FieldValue::Text(rel.page.clone()));
+                // 更新说明可能很长，文本模式不铺屏，只给 JSON 消费方（桌面壳/安卓不读这条）
+                if json_mode(args) {
+                    ev = ev.field("notes", FieldValue::Text(rel.notes.clone()));
+                }
+            }
+            if let Some(m) = res.mirror_url() {
+                ev = ev.field("mirror", FieldValue::Text(m));
+            }
+            emit(ev, args);
+            Ok(())
+        }
+        "download" => {
+            let dest = value(args, "--dest")?;
+            let res = tc_core::update::check(&current, api.as_deref(), timeout);
+            if let Some(err) = res.error.clone() {
+                return Err(cli::error::from_peer_or_io(err));
+            }
+            if !res.available {
+                return Err(cli::error::from_peer_or_io(format!(
+                    "当前已是最新版本（{current}），没有可下载的安装包"
+                )));
+            }
+            let kind = tc_core::update::AssetKind::for_current_platform().ok_or_else(|| {
+                cli::error::CliError::Io(io::Error::other("当前平台不支持自动更新"))
+            })?;
+            let asset = res.asset_for(kind).ok_or_else(|| {
+                cli::error::CliError::Io(io::Error::other(format!(
+                    "这个版本没有发布 {} 安装包",
+                    kind.label()
+                )))
+            })?;
+            let report = tc_core::update::download_asset(asset, Path::new(&dest), |done, total| {
+                let pct = done.saturating_mul(100).checked_div(total).unwrap_or(0);
+                emit(
+                    Event::new("UPDATE_PROGRESS")
+                        .field("pct", FieldValue::Num(pct))
+                        .field("bytes", FieldValue::Num(done))
+                        .field("total", FieldValue::Num(total)),
+                    args,
+                );
+            })
+            .map_err(cli::error::from_peer_or_io)?;
+            emit(
+                Event::new("UPDATE_DOWNLOADED")
+                    .field("path", FieldValue::Text(report.path.display().to_string()))
+                    .field("sha256", FieldValue::Text(report.sha256))
+                    .field("bytes", FieldValue::Num(report.bytes)),
+                args,
+            );
+            Ok(())
+        }
+        _ => Err(usage_err("update 需要子命令：check 或 download")),
+    }
+}
+
 fn run(args: &[String]) -> Result<(), cli::error::CliError> {
     // 参数校验在业务分发前：拒绝未知命令/选项与非法数值（exit 2）。
     let command = cli::spec::validate(args)?;
@@ -1907,6 +1999,7 @@ fn run(args: &[String]) -> Result<(), cli::error::CliError> {
             }
             Ok(())
         }
+        "update" => update_cmd(args),
         "trust" => match trust_cmd(args) {
             Ok(()) => Ok(()),
             Err(e) => {

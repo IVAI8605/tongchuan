@@ -89,6 +89,13 @@ public class TcController {
     /** 用户点了取消：当前会话会被中断，后面排队的其它目标也不再开始 */
     private volatile boolean sendAborted;
 
+    /** 软件内更新（v1.7.0）：检查/下载结果、已下载的安装包与取消标记 */
+    private static final String UPDATE_PREFS = "tongchuan_update";
+    private volatile Updater.Release pendingUpdate;
+    private volatile File pendingApk;
+    private volatile boolean updateCancelRequested;
+    private Thread updateThread;
+
     /** 已选中的绝对路径；一次发送里既可能是目录也可能是文件 */
     private final List<String> pickedPaths = new ArrayList<>();
     private String targetAddr = "";
@@ -1724,6 +1731,205 @@ public class TcController {
         } catch (Exception e) {
             return "";
         }
+    }
+
+
+    // ---- 软件内更新（v1.7.0） ----
+
+    /**
+     * 启动时静默检查：24 小时内查过就不再查；同一版本用户点过「稍后」也不再弹窗，
+     * 设置页仍可手动检查。
+     */
+    public void maybeCheckUpdateOnStart() {
+        android.content.SharedPreferences p =
+                activity.getSharedPreferences(UPDATE_PREFS, Activity.MODE_PRIVATE);
+        long last = p.getLong("last_check", 0L);
+        if (System.currentTimeMillis() - last < 24L * 60 * 60 * 1000) {
+            return;
+        }
+        checkUpdate(false);
+    }
+
+    /** 手动/静默检查。manual=true 时失败要显式告诉用户，静默失败就当没发生。 */
+    public void checkUpdate(final boolean manual) {
+        if (ui.getUpdateChecking() || ui.getUpdateDownloading()) {
+            return;
+        }
+        ui.setUpdateChecking(true);
+        ui.setUpdateError("");
+        if (manual) {
+            ui.setUpdateStatusText("正在检查更新…");
+        }
+        updateThread = new Thread(() -> {
+            try {
+                final Updater.Release r = Updater.check();
+                activity.getSharedPreferences(UPDATE_PREFS, Activity.MODE_PRIVATE)
+                        .edit().putLong("last_check", System.currentTimeMillis()).apply();
+                if (r == null) {
+                    uiPost(() -> {
+                        ui.setUpdateChecking(false);
+                        ui.setUpdateAvailable(false);
+                        ui.setUpdateStatusText("已是最新版本（v" + versionName() + "）");
+                    });
+                    return;
+                }
+                final int cmp = Updater.compareVersion(versionName(), r.version);
+                uiPost(() -> {
+                    ui.setUpdateChecking(false);
+                    ui.setUpdateLatest(r.version);
+                    ui.setUpdateNotes(r.notes);
+                    ui.setUpdatePage(r.page);
+                    ui.setUpdateMirror(r.mirror);
+                    ui.setUpdateSizeText(r.size > 0
+                            ? String.format(Locale.ROOT, "%.1f MB", r.size / 1048576.0)
+                            : "");
+                    if (cmp < 0) {
+                        pendingUpdate = r;
+                        ui.setUpdateAvailable(true);
+                        ui.setUpdateStatusText("发现新版本 v" + r.version);
+                        String dismissed = activity
+                                .getSharedPreferences(UPDATE_PREFS, Activity.MODE_PRIVATE)
+                                .getString("dismissed", "");
+                        if (manual || !r.version.equals(dismissed)) {
+                            ui.setUpdateDialogVisible(true);
+                        }
+                    } else {
+                        pendingUpdate = null;
+                        ui.setUpdateAvailable(false);
+                        ui.setUpdateStatusText("已是最新版本（v" + versionName() + "）");
+                    }
+                });
+            } catch (final Exception e) {
+                final String msg = friendlyUpdateError(e);
+                uiPost(() -> {
+                    ui.setUpdateChecking(false);
+                    ui.setUpdateError(msg);
+                    ui.setUpdateStatusText("检查更新失败：" + msg);
+                    if (manual) {
+                        ui.setUpdateDialogVisible(true);
+                    }
+                });
+            }
+        }, "tc-update-check");
+        updateThread.start();
+    }
+
+    public void startUpdateDownload() {
+        final Updater.Release r = pendingUpdate;
+        if (r == null) {
+            toast("没有可更新的版本，先点「检查更新」");
+            return;
+        }
+        if (ui.getUpdateDownloading()) {
+            return;
+        }
+        updateCancelRequested = false;
+        ui.setUpdateDownloading(true);
+        ui.setUpdateReady(false);
+        ui.setUpdateError("");
+        ui.setUpdateProgress(0);
+        ui.setUpdateProgressText("准备下载…");
+        updateThread = new Thread(() -> {
+            try {
+                File dir = new File(activity.getCacheDir(), "updates");
+                File apk = Updater.download(r, dir, (done, total) -> uiPost(() -> {
+                    int pct = total > 0 ? (int) (done * 100 / total) : 0;
+                    ui.setUpdateProgress(pct);
+                    ui.setUpdateProgressText(total > 0
+                            ? String.format(Locale.ROOT, "%d%% · %.1f / %.1f MB",
+                            pct, done / 1048576.0, total / 1048576.0)
+                            : String.format(Locale.ROOT, "%.1f MB", done / 1048576.0));
+                }), () -> updateCancelRequested);
+                uiPost(() -> {
+                    pendingApk = apk;
+                    ui.setUpdateDownloading(false);
+                    ui.setUpdateReady(true);
+                    ui.setUpdateProgress(100);
+                    ui.setUpdateProgressText("下载完成，点「安装」完成更新");
+                    ui.setUpdateStatusText("新版本已下载：v" + r.version);
+                });
+            } catch (final Exception e) {
+                final boolean cancelled = updateCancelRequested;
+                final String msg = cancelled ? "已取消" : friendlyUpdateError(e);
+                uiPost(() -> {
+                    ui.setUpdateDownloading(false);
+                    ui.setUpdateReady(false);
+                    ui.setUpdateProgress(0);
+                    ui.setUpdateProgressText("");
+                    ui.setUpdateError(cancelled ? "" : msg);
+                    ui.setUpdateStatusText(cancelled ? "已取消下载" : "下载失败：" + msg);
+                });
+            }
+        }, "tc-update-download");
+        updateThread.start();
+    }
+
+    public void cancelUpdateDownload() {
+        updateCancelRequested = true;
+        ui.setUpdateProgressText("正在取消…");
+    }
+
+    public void installDownloadedUpdate() {
+        File apk = pendingApk;
+        if (apk == null || !apk.exists()) {
+            ui.setUpdateReady(false);
+            toast("安装包不在了，请重新下载");
+            return;
+        }
+        installApk(apk);
+    }
+
+    public void dismissUpdateDialog() {
+        ui.setUpdateDialogVisible(false);
+        String latest = ui.getUpdateLatest();
+        if (!latest.isEmpty()) {
+            activity.getSharedPreferences(UPDATE_PREFS, Activity.MODE_PRIVATE)
+                    .edit().putString("dismissed", latest).apply();
+        }
+    }
+
+    public void openUpdateDialog() {
+        ui.setUpdateDialogVisible(true);
+    }
+
+    public void openUpdateMirror() {
+        openBrowser(ui.getUpdateMirror());
+    }
+
+    public void openUpdatePage() {
+        String page = ui.getUpdatePage();
+        openBrowser(page.isEmpty() ? Updater.RELEASES_PAGE : page);
+    }
+
+    private void openBrowser(String url) {
+        if (url == null || url.isEmpty()) {
+            toast("没有可打开的链接");
+            return;
+        }
+        try {
+            activity.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+        } catch (Exception e) {
+            toast("打不开浏览器：" + e.getMessage());
+        }
+    }
+
+    /** 把网络异常翻成用户能照做的话；认不出来就原样透出，别吞掉诊断信息。 */
+    private String friendlyUpdateError(Exception e) {
+        String m = e.getMessage();
+        if (m == null || m.trim().isEmpty()) {
+            m = e.getClass().getSimpleName();
+        }
+        String low = m.toLowerCase(Locale.ROOT);
+        if (low.contains("timeout") || low.contains("timed out")) {
+            return "网络超时，GitHub 可能连不上；可以试试「123 网盘下载」";
+        }
+        if (low.contains("unable to resolve host") || low.contains("unknownhost")) {
+            return "域名解析失败，检查一下手机网络";
+        }
+        if (low.contains("cleartext")) {
+            return "系统拦截了明文连接，请更新到最新版本";
+        }
+        return m;
     }
 
     private void toast(String s) {

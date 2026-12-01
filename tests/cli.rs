@@ -6,7 +6,7 @@ fn bin() -> Command {
 
 const NAMES: &[&str] = &[
     "version", "identity", "send", "dests", "history", "diag", "resend", "recv", "daemon",
-    "discover", "queue", "flush", "trust",
+    "discover", "queue", "flush", "trust", "update",
 ];
 
 #[test]
@@ -18,7 +18,7 @@ fn help_json_exposes_full_schema() {
     assert_eq!(v["kind"], "HELP_SCHEMA");
     assert!(v["version"].as_str().is_some(), "必须带版本号");
     let cmds = v["commands"].as_array().expect("commands 必须是数组");
-    assert_eq!(cmds.len(), 13, "schema 必须覆盖 13 个命令");
+    assert_eq!(cmds.len(), 14, "schema 必须覆盖 14 个命令");
     for c in cmds {
         assert!(c["name"].as_str().is_some(), "命令必须有 name");
         assert!(c["group"].as_str().is_some(), "命令必须有 group");

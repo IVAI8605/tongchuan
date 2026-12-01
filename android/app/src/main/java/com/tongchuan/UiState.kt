@@ -103,4 +103,20 @@ class UiState {
     /// v1.6.3：截图自动发送开关（默认关）。以前无条件开启，用户既关不掉也不知道。
     var screenshotAutoSend by mutableStateOf(false)
     var versionName by mutableStateOf("")
+
+    // 软件内更新（v1.7.0）：状态由 TcController/Updater 在后台线程写入、Compose 读取
+    var updateChecking by mutableStateOf(false)
+    var updateAvailable by mutableStateOf(false)
+    var updateDownloading by mutableStateOf(false)
+    var updateReady by mutableStateOf(false)
+    var updateDialogVisible by mutableStateOf(false)
+    var updateLatest by mutableStateOf("")
+    var updateNotes by mutableStateOf("")
+    var updateStatusText by mutableStateOf("")
+    var updateError by mutableStateOf("")
+    var updateProgress by mutableStateOf(0)
+    var updateProgressText by mutableStateOf("")
+    var updateMirror by mutableStateOf("")
+    var updatePage by mutableStateOf("")
+    var updateSizeText by mutableStateOf("")
 }

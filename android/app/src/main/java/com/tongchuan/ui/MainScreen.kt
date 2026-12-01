@@ -8,11 +8,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -195,6 +197,10 @@ fun MainScreen(controller: TcController) {
         PairQrDialog(controller)
     }
 
+    if (ui.updateDialogVisible) {
+        UpdateDialog(controller)
+    }
+
     if (guideVisible) {
         GuideOverlay(
             stepIndex = guideStep,
@@ -203,6 +209,96 @@ fun MainScreen(controller: TcController) {
         )
     }
     }
+}
+
+
+/**
+ * 更新对话框（v1.7.0）：说明 → 下载 → 安装三段状态都在这里，任意 tab 触发都能弹。
+ * 说明正文截断到 1500 字：Release 正文可能很长，弹窗里铺开会把按钮顶出屏幕。
+ */
+@Composable
+private fun UpdateDialog(controller: TcController) {
+    val ui = controller.getUi()
+    val notes = remember(ui.updateNotes) { ui.updateNotes.trim().take(1500) }
+    AlertDialog(
+        onDismissRequest = { controller.dismissUpdateDialog() },
+        title = {
+            Text(
+                if (ui.updateAvailable) "发现新版本 v${ui.updateLatest}"
+                else "软件更新"
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (ui.updateChecking) {
+                    Text("正在检查更新…", style = MaterialTheme.typography.bodySmall)
+                }
+                if (ui.updateError.isNotEmpty()) {
+                    Text(
+                        text = ui.updateError,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                if (ui.updateAvailable && !ui.updateDownloading && !ui.updateReady) {
+                    if (ui.updateSizeText.isNotEmpty()) {
+                        Text(
+                            text = "安装包约 ${ui.updateSizeText}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Text(
+                        text = notes.ifEmpty { "这个版本没有写更新说明。" },
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                if (ui.updateDownloading) {
+                    LinearProgressIndicator(
+                        progress = { ui.updateProgress / 100f },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(
+                        text = ui.updateProgressText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (ui.updateReady) {
+                    Text(
+                        text = "下载完成，点「安装」完成更新。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                if (ui.updateMirror.isNotEmpty() && !ui.updateDownloading) {
+                    TextButton(onClick = { controller.openUpdateMirror() }) {
+                        Text("GitHub 下载慢？改用 123 网盘")
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            when {
+                ui.updateReady -> TextButton(onClick = { controller.installDownloadedUpdate() }) {
+                    Text("安装")
+                }
+                ui.updateDownloading -> TextButton(onClick = { controller.cancelUpdateDownload() }) {
+                    Text("取消下载")
+                }
+                ui.updateAvailable -> Button(onClick = { controller.startUpdateDownload() }) {
+                    Text("立即更新")
+                }
+                else -> TextButton(onClick = { controller.checkUpdate(true) }) { Text("重试") }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = { controller.dismissUpdateDialog() }) { Text("稍后") }
+        },
+    )
 }
 
 /**
