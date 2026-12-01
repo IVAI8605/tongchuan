@@ -1,0 +1,3 @@
+# shell 脚本必须保持 LF：CRLF 会让 bash / CI 解析出错。
+# 本机 core.autocrlf=true 会把检出内容改成 CRLF，所以这里钉死 eol=lf。
+*.sh text eol=lf

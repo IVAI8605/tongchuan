@@ -15,13 +15,16 @@ cd "$(dirname "$0")/.."
 # 证书虽然也以 30 开头，但长度后面直接是另一个 30，不会命中 020100/020101 这段。
 KEY_OIDS='06032b6570|06092a864886f70d010101|06072a8648ce3d0201|06082a8648ce3d030107'
 
+# PEM 头拼两段写，避免检测脚本自己的源码被下面的扫描命中（自报家门）
+PEM_RE='-----BEGIN [A-Z0-9 ]*PRIVATE'" KEY-----"
+
 scan() {
   # ls-files -s 的每行是「模式 对象 阶段<TAB>路径」，阶段单独吃掉，路径保留空格
   git ls-files -s | while read -r mode oid _stage path; do
     [ "$mode" = "120000" ] && continue          # 符号链接只看目标字符串，不是私钥本体
     size=$(git cat-file -s "$oid" 2>/dev/null) || continue
     [ "$size" -le 65536 ] || continue           # 私钥都很小；大文件跳过，省得逐字节扫
-    if git cat-file blob "$oid" | grep -aq -- '-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----'; then
+    if git cat-file blob "$oid" | grep -aqE -- "$PEM_RE"; then
       echo "PEM  $path"
       continue
     fi
@@ -41,8 +44,8 @@ self_test() {
   tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"' EXIT
   git -C "$tmp" init -q
-  # 1) PEM 文本私钥
-  printf '%s\n' '-----BEGIN PRIVATE KEY-----' 'AAAA' '-----END PRIVATE KEY-----' > "$tmp/fake-pem.txt"
+  # 1) PEM 文本私钥（标记同样拼两段，别让脚本自己中招）
+  printf '%s\n' '-----BEGIN PRIVATE '"KEY-----" 'AAAA' '-----END PRIVATE KEY-----' > "$tmp/fake-pem.txt"
   # 2) 合成的 Ed25519 PKCS#8 结构（没有真密钥，只验证识别逻辑）
   printf '\x30\x2e\x02\x01\x00\x30\x05\x06\x03\x2b\x65\x70\x04\x22\x04\x20' > "$tmp/key.der"
   printf '\x00%.0s' $(seq 1 32) >> "$tmp/key.der"
