@@ -808,10 +808,29 @@ mod tests {
         assert!(err.to_string().contains("block 0"), "应指出坏的是继承块");
     }
 
+    /// 回归（Windows 语义）：close_handles 之后 finalize 必须仍能成功。
+    /// 收尾刷盘会把句柄重新打开；Windows 的 FlushFileBuffers 要求写权限，
+    /// 按只读重开会报 ERROR_ACCESS_DENIED(5)，整个文件就被判失败。
+    #[test]
+    fn finalize_succeeds_after_handles_are_closed() {
+        let dir = std::env::temp_dir().join(format!("tc-store-finalize-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let part = dir.join("a.bin.tcpart");
+        let entry = sample_entry(16);
+        let mut p = PartFile::open(&part, &entry).unwrap();
+        p.write_block(0, &[7u8; 16]).unwrap();
+        p.verify(&entry).unwrap();
+        p.close_handles();
+        let saved = p.finalize(&dir.join("a.bin")).unwrap();
+        assert!(saved.exists());
+        assert_eq!(fs::read(&saved).unwrap(), vec![7u8; 16]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     fn sample_entry(size: u64) -> FileEntry {
         sample_entry_with(7u8, size)
     }
-
     fn sample_entry_with(byte: u8, size: u64) -> FileEntry {
         let data = vec![byte; size as usize];
         let (blake3, block_hashes) = crate::hash::hash_reader(&data[..]).unwrap();

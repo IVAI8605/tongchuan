@@ -12,6 +12,7 @@
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use serde_json::Value;
@@ -374,13 +375,41 @@ pub struct DownloadReport {
     pub sha256: String,
 }
 
+/// 同一个更新包只允许一个下载任务在跑。
+/// 以前没有这道闸，两次并发会互相删/写同一个 `.part`，最后两边都校验失败，
+/// 更糟的是先完成的那个可能把别人正在写的文件重命名走。全局单槽足够了——
+/// 更新包本来就是单文件、单目标，没必要按路径做更细的锁。
+static DOWNLOAD_GUARD: Mutex<()> = Mutex::new(());
+
 /// 下载并校验一个资产。`progress(done, total)` 每 256 KB 触发一次。
 /// 先写 `<name>.part`，校验通过才 rename；失败会删掉临时文件。
+/// 并发保护与 http 细节都收在 `download_with` 里，方便测试注入慢速下载。
 pub fn download_asset(
     asset: &Asset,
     dest_dir: &Path,
-    mut progress: impl FnMut(u64, u64),
+    progress: impl FnMut(u64, u64),
 ) -> Result<DownloadReport, String> {
+    download_with(asset, dest_dir, progress, |url, timeout, on_chunk| {
+        http::download(url, timeout, on_chunk)
+    })
+}
+
+fn download_with<F>(
+    asset: &Asset,
+    dest_dir: &Path,
+    mut progress: impl FnMut(u64, u64),
+    mut fetch: F,
+) -> Result<DownloadReport, String>
+where
+    F: FnMut(
+        &str,
+        Duration,
+        &mut dyn FnMut(&[u8]) -> std::io::Result<()>,
+    ) -> std::io::Result<(u16, u64)>,
+{
+    let _busy = DOWNLOAD_GUARD
+        .try_lock()
+        .map_err(|_| "已有更新包正在下载，请等它结束".to_string())?;
     let expected = asset.sha256.as_ref().ok_or_else(|| {
         "这个版本没有提供 SHA-256 校验值，出于安全不自动下载，请用备用下载链接手动安装".to_string()
     })?;
@@ -397,7 +426,7 @@ pub fn download_asset(
     let total = asset.size;
     progress(0, total);
 
-    let result = http::download(&asset.url, DOWNLOAD_TIMEOUT, |chunk| {
+    let result = fetch(&asset.url, DOWNLOAD_TIMEOUT, &mut |chunk| {
         file.write_all(chunk)?;
         hasher.update(chunk);
         done += chunk.len() as u64;
@@ -577,5 +606,55 @@ mod tests {
         );
         assert!(r.error.is_some());
         assert!(!r.available);
+    }
+
+    /// 慢速假下载：睡一会儿再把内容喂给 sink，用来把并发窗口撑开。
+    fn slow_fetch(
+        body: Vec<u8>,
+    ) -> impl FnMut(
+        &str,
+        Duration,
+        &mut dyn FnMut(&[u8]) -> std::io::Result<()>,
+    ) -> std::io::Result<(u16, u64)> {
+        move |_url, _timeout, on_chunk| {
+            std::thread::sleep(Duration::from_millis(400));
+            on_chunk(&body)?;
+            Ok((200, body.len() as u64))
+        }
+    }
+
+    #[test]
+    fn concurrent_downloads_do_not_share_the_same_part_file() {
+        // 回归：以前没有并发闸，两次下载会互相删/写同一个 `.part`，结果两边都失败。
+        // 现在第二个必须立刻被挡下，且第一个仍能正常落盘。
+        let dir = std::env::temp_dir().join(format!("tc-update-concurrent-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let body = b"hello".to_vec();
+        let asset = Asset {
+            name: "tongchuan-test.apk".to_string(),
+            size: body.len() as u64,
+            sha256: Some(sha256_hex(&body)),
+            url: "https://example.com/test.apk".to_string(),
+        };
+
+        let (dir1, asset1, body1) = (dir.clone(), asset.clone(), body.clone());
+        let first =
+            std::thread::spawn(move || download_with(&asset1, &dir1, |_, _| {}, slow_fetch(body1)));
+        std::thread::sleep(Duration::from_millis(100));
+        let second = download_with(&asset, &dir, |_, _| {}, slow_fetch(body.clone()));
+
+        let first = first.join().expect("第一个下载线程不应 panic");
+        assert!(first.is_ok(), "第一个下载应成功: {:?}", first.err());
+        let err = second.expect_err("并发的第二个下载必须被挡下");
+        assert!(
+            err.contains("正在下载"),
+            "错误信息应说明已有下载在进行: {err}"
+        );
+        assert!(
+            dir.join("tongchuan-test.apk").exists(),
+            "第一个任务的成品应已落盘"
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 }

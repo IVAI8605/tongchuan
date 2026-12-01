@@ -76,6 +76,21 @@ else
   echo "SKIP  JNI 一致性（找不到 $jni_rs 或 $jni_java）"
 fi
 
+echo "== 4d/7 回归类型静态检查 =="
+# 三类「Linux 上跑测试挡不住」的写法：只读句柄做写权限调用（Windows 语义）、
+# 测试数据里 TOML 双引号包 Windows 路径、域名解析只取第一条地址。
+# 脚本自带 --self-test，先证明检测能报反例、不误报正例，再扫仓库。
+if bash scripts/check-regression-types.sh >/tmp/tc_reg.$$ 2>&1; then
+  if bash scripts/check-regression-types.sh --self-test >/tmp/tc_reg_self.$$ 2>&1; then
+    ok "三类静态回归检查（含自测）"
+  else
+    bad "静态回归检查自测失败"; sed -n '1,20p' /tmp/tc_reg_self.$$
+  fi
+else
+  bad "静态回归检查命中"; sed -n '1,30p' /tmp/tc_reg.$$
+fi
+rm -f /tmp/tc_reg.$$ /tmp/tc_reg_self.$$
+
 echo "== 5/7 明文密钥 / 私钥不进库 =="
 # 2026-12-01：原实现只 grep 文本 PEM，漏掉了 DER 形式的 identity.key（二进制里没有
 # "PRIVATE KEY" 字样）。现在按索引 blob 逐个查 PEM + DER，并跑一次自测防止检测本身失效。
