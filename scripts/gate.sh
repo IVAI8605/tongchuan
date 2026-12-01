@@ -77,9 +77,18 @@ else
 fi
 
 echo "== 5/7 明文密钥 / 私钥不进库 =="
-# 只查「会被提交」的源码/脚本/文档；_keys/、cache/、*.log 本身已在 .gitignore
-leak=$(git grep -nE 'BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY' -- ':!*.md' 2>/dev/null || true)
-if [ -z "$leak" ]; then ok "no private key in tree"; else bad "private key blob"; echo "$leak" | head; fi
+# 2026-12-01：原实现只 grep 文本 PEM，漏掉了 DER 形式的 identity.key（二进制里没有
+# "PRIVATE KEY" 字样）。现在按索引 blob 逐个查 PEM + DER，并跑一次自测防止检测本身失效。
+if bash scripts/check-private-keys.sh >/tmp/tc_keys.$$ 2>&1; then
+  if bash scripts/check-private-keys.sh --self-test >/tmp/tc_keys_self.$$ 2>&1; then
+    ok "no private key in tree（PEM + DER）"
+  else
+    bad "私钥检测自测失败"; sed -n '1,20p' /tmp/tc_keys_self.$$
+  fi
+else
+  bad "private key blob"; sed -n '1,20p' /tmp/tc_keys.$$
+fi
+rm -f /tmp/tc_keys.$$ /tmp/tc_keys_self.$$
 
 echo "== 6/7 安卓 release 包不得带调试后门 =="
 # MainActivity 是 exported（分享入口需要），任何「由 Intent 触发、能读私有目录/能外送文件」
