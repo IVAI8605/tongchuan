@@ -349,11 +349,13 @@ fn peer_rejection_exits_3() {
     writeln!(f, "alias=\"t\"").unwrap();
     writeln!(f, "listen=\"127.0.0.1:{port}\"").unwrap();
     writeln!(f, "manage=\"127.0.0.1:{}\"", port + 1).unwrap();
-    writeln!(f, "destination=\"{}\"", dir.join("dst").display()).unwrap();
-    writeln!(f, "allow=[\"{}\"]", dir.join("dst").display()).unwrap();
-    writeln!(f, "identity_dir=\"{}\"", dir.join("id").display()).unwrap();
-    writeln!(f, "log_dir=\"{}\"", dir.join("logs").display()).unwrap();
-    writeln!(f, "queue_dir=\"{}\"", dir.join("q").display()).unwrap();
+    // 路径一律用 TOML 字面量字符串（单引号）：Windows 路径里的反斜杠在双引号里会被当成
+    // 转义序列（`C:\Users` 的 `\U` 直接让配置解析失败），daemon 起不来，用例就误判成网络问题。
+    writeln!(f, "destination='{}'", dir.join("dst").display()).unwrap();
+    writeln!(f, "allow=['{}']", dir.join("dst").display()).unwrap();
+    writeln!(f, "identity_dir='{}'", dir.join("id").display()).unwrap();
+    writeln!(f, "log_dir='{}'", dir.join("logs").display()).unwrap();
+    writeln!(f, "queue_dir='{}'", dir.join("q").display()).unwrap();
     writeln!(f, "trust_mode=\"closed\"").unwrap();
     drop(f);
 

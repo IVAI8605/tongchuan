@@ -515,7 +515,14 @@ impl PartFile {
         let synced = if let Some(f) = self.file.as_ref() {
             f.sync_all()
         } else if self.reopen_safe {
-            File::open(&self.path).and_then(|f| f.sync_all())
+            // Windows 的 FlushFileBuffers 要求句柄带写权限，只读句柄会直接返回
+            // ERROR_ACCESS_DENIED(5)，导致每个文件都在收尾刷盘这步被判失败。
+            // 这里按可写方式重开（文件本来就是自己创建的半成品），别退化成只读。
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&self.path)
+                .and_then(|f| f.sync_all())
         } else {
             // SAF：数据由宿主直接写进正式文档，Rust 侧拿不到可 fsync 的句柄
             Ok(())

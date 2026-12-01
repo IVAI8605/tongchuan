@@ -352,15 +352,34 @@ fn stream_body(
 }
 
 fn connect(url: &Url, deadline: Instant) -> io::Result<Conn> {
-    let addr = (url.host.as_str(), url.port)
-        .to_socket_addrs()?
-        .next()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::AddrNotAvailable, "域名解析失败"))?;
-    let remaining = deadline.saturating_duration_since(Instant::now());
-    if remaining.is_zero() {
-        return Err(io::Error::new(io::ErrorKind::TimedOut, "连接超时"));
+    // 域名可能同时解析出 IPv4/IPv6。只取第一条时，若本机 IPv6 没路由就会直接失败，
+    // 而换 IPv4 本来能通（国内网络常见）——所以逐个尝试，全部失败才报最后一个错。
+    let addrs: Vec<std::net::SocketAddr> =
+        (url.host.as_str(), url.port).to_socket_addrs()?.collect();
+    if addrs.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::AddrNotAvailable,
+            "域名解析失败",
+        ));
     }
-    let tcp = TcpStream::connect_timeout(&addr, remaining.min(Duration::from_secs(5)))?;
+    let mut last_err: Option<io::Error> = None;
+    let mut connected: Option<TcpStream> = None;
+    for addr in addrs {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        match TcpStream::connect_timeout(&addr, remaining.min(Duration::from_secs(5))) {
+            Ok(s) => {
+                connected = Some(s);
+                break;
+            }
+            Err(e) => last_err = Some(e),
+        }
+    }
+    let tcp = connected.ok_or_else(|| {
+        last_err.unwrap_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "连接超时"))
+    })?;
     // 单次 read 的空闲超时；总时长由 deadline 再兜一层
     tcp.set_read_timeout(Some(Duration::from_secs(15)))?;
     tcp.set_write_timeout(Some(Duration::from_secs(10)))?;
