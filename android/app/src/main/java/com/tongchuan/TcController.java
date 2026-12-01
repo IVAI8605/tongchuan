@@ -120,6 +120,7 @@ public class TcController {
         ui.setVersionName(versionName());
         // v1.2.0：安全总开关默认关，读持久化值
         ui.setSecurityEnabled(prefBool("security_enabled", false));
+        ui.setScreenshotAutoSend(ScreenshotWatcher.isEnabled(activity));
         // v1.5.0：首次启动先看引导，不抢在引导后面弹通知/无障碍设置；
         // 引导结束后由 MainScreen 调 onGuideFinished() 再自动常驻。
         boolean guideSeen = activity
@@ -137,15 +138,16 @@ public class TcController {
         } else {
             ui.setStatusText("常驻接收：引导结束后自动启动");
         }
-        // 首次进入也要读一次信任库：只靠 onResume 的话，界面刚建好时列表是空的
-        refreshTrust();
+        // 首次进入也要读一次信任库：只靠 onResume 的话，界面刚建好时列表是空的。
+        // 但这是 JNI 磁盘 IO（读 trust.jsonl，首次启动还要生成 P-256 密钥对），
+        // 放 onCreate 主线程会拖慢首屏——用异步版，规则与本类其他处一致。
+        refreshTrustAsync();
         // 记住上次选过的发送目标，避免每次都要重新发现
         restoreSendTarget();
         ui.setReceiveDirText(receiveDirText());
         shownDest = Dest.current(activity).getAbsolutePath();
         // 从分享菜单进来的要先把文件收下，再让用户选目标
         handleShareIntent(intent);
-        maybeRunProbe(intent);
     }
 
     /**
@@ -214,8 +216,25 @@ public class TcController {
         uiTick.removeCallbacks(recvTick);
     }
 
+    /// 向界面投递更新，但 Activity 已销毁就丢弃。
+    /// recreate() 后旧线程仍在跑，直接 runOnUiThread 会往死掉的 Activity 上投递。
+    private void uiPost(Runnable r) {
+        if (activity.isDestroyed()) {
+            return;
+        }
+        activity.runOnUiThread(() -> {
+            if (!activity.isDestroyed()) {
+                r.run();
+            }
+        });
+    }
+
     public void onDestroy() {
         uiTick.removeCallbacksAndMessages(null);
+        // 改接收目录会 recreate()：旧 Activity 销毁，但 tc-send / tc-send-progress 线程
+        // 还持有 activity 强引用在跑，不置标志就会泄漏整棵视图树，并向已销毁的 Activity
+        // 投递 runOnUiThread。置 sendAborted 让循环尽快退出。
+        sendAborted = true;
     }
 
     /**
@@ -314,125 +333,15 @@ public class TcController {
         discoverPeersAsync();
     }
 
-    // ---- 自动化探针（保留，行为不变）----
-
-    /**
-     * M1 联调用的一次性入口：由 adb 触发，结果只写 logcat（tag=TONGCHUAN-PROBE）。
-     * 例：am start -n com.tongchuan/.MainActivity --es tc_cmd list --es tc_path /storage/emulated/0
-     * 它不参与任何业务逻辑，M3 做正式发送界面时整段删除。
-     */
-    private void maybeRunProbe(Intent intent) {
-        if (intent == null) {
-            return;
-        }
-        final String cmd = intent.getStringExtra("tc_cmd");
-        if (cmd == null) {
-            return;
-        }
-        final String path = intent.getStringExtra("tc_path");
-        final String target = intent.getStringExtra("tc_target");
-        final String fp = intent.getStringExtra("tc_fp");
-        final String paths = intent.getStringExtra("tc_paths");
-        final String dest = intent.getStringExtra("tc_dest");
-        final long timeoutMs = intent.getLongExtra("tc_timeout", 6000);
-        final String identityDir = ReceiverService.identityDir(activity).getAbsolutePath();
-        new Thread(() -> {
-            String out;
-            if ("list".equals(cmd)) {
-                out = TcNative.listPath(path == null ? "/storage/emulated/0" : path);
-            } else if ("discover".equals(cmd)) {
-                out = runDiscover(timeoutMs);
-            } else if ("progress".equals(cmd)) {
-                out = TcNative.sendProgress();
-            } else if ("dests".equals(cmd)) {
-                out = TcNative.listDestinations(target, fp, "", identityDir, Build.MODEL);
-            } else if ("send".equals(cmd)) {
-                String pj = paths;
-                if (pj == null && path != null) {
-                    pj = new JSONArray().put(path).toString();
-                }
-                Thread mon = new Thread(() -> {
-                    long deadline = System.currentTimeMillis() + 3000;
-                    boolean started = false;
-                    // v1.1.0：只在进度签名（阶段+百分比）变化时才打日志。
-                    // 原来每 250ms 无条件打一条，2 分钟刷 500+ 条把 logcat 缓冲冲爆、反而冲掉有用信息。
-                    String lastSig = "";
-                    while (true) {
-                        String p = TcNative.sendProgress();
-                        boolean active = p != null && p.contains("\"active\":true");
-                        if (active) {
-                            started = true;
-                            String sig = p;
-                            try {
-                                JSONObject o = new JSONObject(p);
-                                sig = o.optString("phase", "") + ":" + o.optInt("percent", 0);
-                            } catch (Exception ignored) {
-                            }
-                            if (!sig.equals(lastSig)) {
-                                android.util.Log.i("TONGCHUAN-PROBE", "PROGRESS " + p);
-                                lastSig = sig;
-                            }
-                        } else if (started) {
-                            android.util.Log.i("TONGCHUAN-PROBE", "PROGRESS-DONE " + p);
-                            return;
-                        } else if (System.currentTimeMillis() > deadline) {
-                            return;
-                        }
-                        try {
-                            Thread.sleep(1000);
-                        } catch (InterruptedException e) {
-                            return;
-                        }
-                    }
-                }, "tc-progress");
-                mon.start();
-                SendService.start(activity, target, fp, pj, "", identityDir, Build.MODEL,
-                        intent.getBooleanExtra("tc_force", false), dest == null ? "" : dest);
-                long t0 = System.currentTimeMillis();
-                String r = null;
-                while (r == null) {
-                    r = SendService.takeResult();
-                    if (r == null && !SendService.isRunning()
-                            && System.currentTimeMillis() - t0 > 3000) {
-                        r = "{\"ok\":false,\"reason\":\"发送服务未能启动或被系统终止\"}";
-                    }
-                    if (r == null) {
-                        try {
-                            Thread.sleep(200);
-                        } catch (InterruptedException e) {
-                            break;
-                        }
-                    }
-                }
-                out = r;
-                try {
-                    JSONObject o = new JSONObject(out == null ? "{}" : out);
-                    if (!o.optBoolean("ok")) {
-                        android.util.Log.i("TONGCHUAN-PROBE",
-                                "FRIENDLY " + friendlyFailure(o.optString("reason", "")));
-                    }
-                } catch (Exception ignored) {
-                }
-            } else if ("dump-log".equals(cmd)) {
-                // v1.1.0：把 ops-log.jsonl 拷到公共目录，供 adb pull 取回
-                String p = OpsLog.dump(activity);
-                out = p != null
-                        ? "{\"ok\":true,\"path\":\"" + p.replace("\\", "\\\\") + "\"}"
-                        : "{\"ok\":false,\"reason\":\"ops-log 导出失败（可能无写权限）\"}";
-            } else {
-                out = "{\"ok\":false,\"reason\":\"unknown tc_cmd\"}";
-            }
-            // v1.1.0：每条探针命令执行完都记一条 probe_result，事后能区分「哪些操作是探针触发的」
-            try {
-                JSONObject e = new JSONObject();
-                e.put("cmd", cmd);
-                e.put("ok", out != null && out.contains("\"ok\":true"));
-                OpsLog.append(activity, "probe_result", e);
-            } catch (Exception ignored) {
-            }
-            android.util.Log.i("TONGCHUAN-PROBE", out == null ? "null" : out);
-        }, "tc-probe").start();
-    }
+    // v1.6.3：删除「自动化探针」（maybeRunProbe / tc_cmd 系列 extra）。
+    //
+    // 为什么删：MainActivity 是 exported="true"（分享入口需要），而这段代码在 onCreate 里
+    // 无条件执行、没有任何 BuildConfig.DEBUG 或权限校验。结果是同机任意应用、或一条
+    //   am start -n com.tongchuan/.MainActivity --es tc_cmd send --es tc_target ... \
+    //            --es tc_paths '["/data/data/com.tongchuan/files/identity"]'
+    // 就能把应用私有目录（含 TLS 身份私钥 identity.key）外送到任意地址 —— 实测已复现。
+    // 拿到 cert+key 即可离线冒充本机的 TLS 身份，属于身份被完整窃取。
+    // 联调需要时请用 logcat + 正式界面，不要再把调试通路编进 release 包。
 
     /**
      * 收组播要持 MulticastLock，否则部分 ROM 会直接丢组播包。
@@ -599,7 +508,7 @@ public class TcController {
                 }
             }
             final int skip = skipped;
-            activity.runOnUiThread(() -> {
+            uiPost(() -> {
                 pickedPaths.clear();
                 pickedPaths.addAll(resolved);
                 // 日志只记数量，不记任何路径/文件名
@@ -701,7 +610,7 @@ public class TcController {
         ui.setDestText("查询中…");
         new Thread(() -> {
             String out = TcNative.listDestinations(t[0], t[1], pair, identityDir, Build.MODEL);
-            activity.runOnUiThread(() -> applyDestinations(t[0], out));
+            uiPost(() -> applyDestinations(t[0], out));
         }, "tc-dests").start();
     }
 
@@ -767,6 +676,11 @@ public class TcController {
     /** Compose 对话框回调：which=0 表示默认位置。 */
     public void applyDestination(int which) {
         ui.setDestDialogVisible(false);
+        // 对话框开着的时候 destOptions 可能被 refreshDestinations()/applyDestinations() 清空
+        // （切目标、后台 tc-dests 返回都会触发），此时点旧行号会越界崩溃。越界就当没点。
+        if (which < 0 || which > destOptions.size()) {
+            return;
+        }
         if (which == 0) {
             destId = "";
             ui.setDestId("");
@@ -831,7 +745,7 @@ public class TcController {
         ui.setPeers(listOfDiscovering());
         new Thread(() -> {
             String json = runDiscover(5000);
-            activity.runOnUiThread(() -> renderPeers(json));
+            uiPost(() -> renderPeers(json));
         }, "tc-discover").start();
     }
 
@@ -991,7 +905,7 @@ public class TcController {
         final String dir = ReceiverService.identityDir(activity).getAbsolutePath();
         new Thread(() -> {
             TcNative.pairRevoke(dir);
-            activity.runOnUiThread(() -> {
+            uiPost(() -> {
                 ui.setPairExpiresAt(0L);
                 ui.setPairQr(null);
                 ui.setPairInfo("已作废：任何设备都不能再凭这张码配对");
@@ -1020,7 +934,7 @@ public class TcController {
             String st = TcNative.pairStatus(dir, saved, name);
             boolean active = !forceNew && st != null && st.contains("\"active\":true");
             String json = active ? st : TcNative.pairIssue(dir, saved, name);
-            activity.runOnUiThread(() -> renderPairJson(json));
+            uiPost(() -> renderPairJson(json));
         }, "tc-pair").start();
     }
 
@@ -1188,7 +1102,7 @@ public class TcController {
                         final int pc = percent;
                         final String tx = text;
                         final boolean known = knowTotal;
-                        activity.runOnUiThread(() -> {
+                        uiPost(() -> {
                             if (known) {
                                 ui.setSendIndeterminate(false);
                             }
@@ -1220,10 +1134,21 @@ public class TcController {
                 final String progress = targets.size() > 1
                         ? "正在发送 " + (i + 1) + "/" + targets.size() + " → " + who
                         : "正在扫描并计算校验值…（文件多时需要一会儿）";
-                activity.runOnUiThread(() -> ui.setSendProgressText(progress));
+                uiPost(() -> ui.setSendProgressText(progress));
 
-                SendService.start(activity, t[0], t[1], pathsJson, pairCode, identityDir,
-                        Build.MODEL, force, batchDest);
+                // Android 12+ 在后台调 startForegroundService 会抛
+                // ForegroundServiceStartNotAllowedException。这里是 for 循环内，
+                // 异常若逃出去会直接杀死 tc-send 线程，导致下面的 running[0]=false
+                // 永远执行不到 → 进度轮询线程无限空转、界面「开始发送」永久灰掉。
+                // 所以单台失败只记一笔并继续下一台。
+                try {
+                    SendService.start(activity, t[0], t[1], pathsJson, pairCode, identityDir,
+                            Build.MODEL, force, batchDest);
+                } catch (Exception e) {
+                    android.util.Log.w("TONGCHUAN-SEND", "启动发送服务失败: " + e);
+                    failures.add(who + "：无法启动发送服务（" + e.getMessage() + "）");
+                    continue;
+                }
                 String out = awaitSendResult();
                 Outcome oc = parseOutcome(t[0], t[2], out);
                 if (oc.ok) {
@@ -1234,7 +1159,7 @@ public class TcController {
                     failures.add(who + "：" + oc.text);
                 }
                 lastText = oc.text;
-                activity.runOnUiThread(this::refreshSendHistory);
+                uiPost(this::refreshSendHistory);
             }
             running[0] = false;
 
@@ -1251,7 +1176,7 @@ public class TcController {
                 summary = "完成 " + okCount + "/" + targets.size() + " 台；失败：\n"
                         + String.join("\n", failures);
             }
-            activity.runOnUiThread(() -> {
+            uiPost(() -> {
                 // 小文件可能在「扫描」阶段就传完了，进度条从没切成确定态；
                 // 收尾时必须显式停掉滚动并拉满，否则看起来像还在传
                 ui.setSendIndeterminate(false);
@@ -1430,6 +1355,12 @@ public class TcController {
         activity.getSharedPreferences(Dest.PREFS, Activity.MODE_PRIVATE)
                 .edit().putBoolean("security_enabled", enabled).apply();
         ui.setSecurityEnabled(enabled);
+    }
+
+    /** v1.6.3：截图自动发送开关。默认关；打开立即开始监听截图目录，关闭立即停止。 */
+    public void setScreenshotAutoSend(boolean value) {
+        ScreenshotWatcher.setEnabled(activity, value);
+        ui.setScreenshotAutoSend(value);
     }
 
     /**
@@ -1846,11 +1777,21 @@ public class TcController {
     }
 
     /** 后台刷新信任列表：读 trust.jsonl 是磁盘 IO，不能放在主线程/每秒 tick 里。 */
+    /// 是否已有一次信任库读取在跑。refresh() 被每秒 tick 调用，如果每次都新建线程，
+    /// 极端情况下每秒好几个线程创建销毁；而并发读同一个 trust.jsonl 也没有意义。
+    private final java.util.concurrent.atomic.AtomicBoolean trustRefreshing =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+
     private void refreshTrustAsync() {
+        if (!trustRefreshing.compareAndSet(false, true)) {
+            return; // 上一轮还没跑完，跳过这次
+        }
         new Thread(() -> {
             try {
                 refreshTrust();
             } catch (Exception ignored) {
+            } finally {
+                trustRefreshing.set(false);
             }
         }, "tc-trust").start();
     }

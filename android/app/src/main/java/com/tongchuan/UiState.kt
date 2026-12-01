@@ -99,5 +99,8 @@ class UiState {
     var force by mutableStateOf(false)
     /** v1.2.0：设置页「安全」总开关，默认关；开启后才显示发现与信任/配对的管理入口。 */
     var securityEnabled by mutableStateOf(false)
+
+    /// v1.6.3：截图自动发送开关（默认关）。以前无条件开启，用户既关不掉也不知道。
+    var screenshotAutoSend by mutableStateOf(false)
     var versionName by mutableStateOf("")
 }

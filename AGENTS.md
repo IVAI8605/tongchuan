@@ -33,6 +33,22 @@ Job Object（`KILL_ON_JOB_CLOSE`），壳退出时 daemon 一并结束，不留�
   （VBScript 按 ANSI 读会弄乱中文路径）——但当前代码路径不涉及。
 - 自动化会话里必须常驻时（会话结束会回收子进程），用一次性计划任务执行启动命令，跑完把任务删掉。
 
+### 构建缓存位置（2026-12-01 定）
+
+**构建缓存一律不放 /vol1（SSD 系统分区），统一落 `/vol5/1000/10.8T-5/_devcache/tongchuan/`。**
+
+```bash
+export DEV_CACHE=/vol5/1000/10.8T-5/_devcache/tongchuan
+export TMPDIR=$DEV_CACHE/tmp
+export CARGO_TARGET_DIR=$DEV_CACHE/cargo-verify-target   # 或 cargo-android-target
+```
+
+- `scripts/gate.sh` 已默认读 `$DEV_CACHE`（目录不存在时退回项目内 `cache/tmp`，保证换机器还能跑）。
+- `.cargo/config.toml` 的 `target-dir` 只是「没设环境变量」时的兜底，本机请用上面的 `CARGO_TARGET_DIR`。
+- 教训：2026-12-01 一次任务里 `cache/` 涨到 44G、系统盘 `/tmp` 涨到 626M，都是构建/测试残留。
+  测试临时目录要落在 `$TMPDIR`（已在 /vol5），不要用 `/tmp`。
+- 清理一律移入 `AI/_隔离区/tongchuan<主题>_<时间>/`，不 `rm`。
+
 ### 文档入口
 
 - 当前状态与待办看 `项目状态卡.md`（本地工作状态，不入库）。

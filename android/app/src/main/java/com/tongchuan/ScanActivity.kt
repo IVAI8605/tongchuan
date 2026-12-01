@@ -90,6 +90,9 @@ class ScanActivity : ComponentActivity() {
     private var camera: CameraDevice? = null
     private var session: CameraCaptureSession? = null
     private var reader: ImageReader? = null
+    /// 预览用的 Surface。必须显式 release()：反复切后台/回前台会每轮新建一个，
+    /// 不释放就泄漏 native 内存（旧实现只关 session/camera/reader，漏了这个）。
+    private var previewSurface: Surface? = null
 
     private val qr = MultiFormatReader()
 
@@ -282,7 +285,8 @@ class ScanActivity : ComponentActivity() {
                 return
             }
             st.setDefaultBufferSize(pv.width, pv.height)
-            val previewSurface = Surface(st)
+            previewSurface = Surface(st)
+            val previewSurface = previewSurface!!
             val r = ImageReader.newInstance(dec.width, dec.height, ImageFormat.YUV_420_888, 2)
             reader = r
             r.setOnImageAvailableListener({ onFrame(it) }, bg)
@@ -530,5 +534,10 @@ class ScanActivity : ComponentActivity() {
         } catch (e: Exception) {
         }
         reader = null
+        try {
+            previewSurface?.release()
+        } catch (e: Exception) {
+        }
+        previewSurface = null
     }
 }

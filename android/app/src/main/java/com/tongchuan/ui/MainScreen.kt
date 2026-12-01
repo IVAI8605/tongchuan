@@ -87,7 +87,14 @@ fun MainScreen(controller: TcController) {
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                         Text(
-                            text = if (ui.recvRunning) "常驻接收中" else "常驻接收未开启",
+                            // 三态：服务活着 ≠ 端口在听。只用 recvRunning 会出现
+                            // 「顶栏说接收中、设置页说启动失败」的分裂（端口被占时）。
+                            // statusOk 才是「端口真的在听」。
+                            text = when {
+                                ui.statusOk -> "常驻接收中"
+                                ui.recvRunning -> "常驻接收异常"
+                                else -> "常驻接收未开启"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

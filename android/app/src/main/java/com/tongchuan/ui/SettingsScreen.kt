@@ -157,6 +157,39 @@ fun SettingsScreen(controller: TcController, onShowGuide: () -> Unit) {
 
         item {
             SectionCard(title = "高级设置") {
+                // v1.6.3：截图自动发送改成用户显式开关（默认关）。
+                // 以前 ReceiverService.onCreate 无条件启动监听，用户既关不掉也不知道它存在；
+                // 而目标地址是「最后一次发送过的设备」，等于截图会静默发给某个具体的人。
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("截图自动发送", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            text = if (ui.screenshotAutoSend) {
+                                "开：新截图会自动发给当前选中的设备"
+                            } else {
+                                "关：截图不会被自动发送"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = ui.screenshotAutoSend,
+                        onCheckedChange = { controller.setScreenshotAutoSend(it) },
+                    )
+                }
+                Text(
+                    text = "截图常含聊天记录、验证码、证件信息。开启后每张新截图都会自动发给" +
+                        "「当前选中的设备」，不再询问。不确定就先别开。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.12f))
+
                 Text(
                     text = "权限只在特定场景使用，不开也能正常收发。点开先看用途，再决定是否去系统设置。",
                     style = MaterialTheme.typography.bodySmall,

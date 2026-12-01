@@ -109,7 +109,10 @@ public class ReceiverService extends Service {
         // 原生起接收端（bind 端口、建 TLS）可能因端口被占而阻塞/重试，放主线程会卡 UI 甚至 ANR。
         // 移到后台线程；通知更新是线程安全的。
         new Thread(this::launchReceiver, "tc-recv-start").start();
-        // v0.21：常驻接收时同时监听截图目录，新截图自动走文件通道发给电脑
+        // 顺手清理 7 天前的「分享到通传」缓存副本：成功发送的副本以前永不删除。
+        // 放后台线程，别拖慢服务启动。
+        new Thread(() -> Dest.prunePickCache(this, 7L * 24 * 3600 * 1000), "tc-cache-prune").start();
+        // v1.6.3：截图自动发送默认关，只有用户在设置里显式打开才监听。
         ScreenshotWatcher.start(this);
     }
 
@@ -302,10 +305,13 @@ public class ReceiverService extends Service {
             // 接收端并行流数：实测 2.4G Wi-Fi（72Mbps）单流就能跑满链路，多流不再提速，
             // 反而增加 CPU 与发热，所以手机接收端保持单流。桌面/NAS 端仍按各自配置开多流。
             o.put("streams", 1);
+            // 信任模式跟「安全功能」开关联动：设置页写的是「未批准的电脑一律拒绝」，
+            // 以前这里却硬编码 open（同网段谁都能推文件），文案与实际相反，误导用户。
+            // 现在：安全功能开 → closed（需配对/批准）；关 → open（免配对，图省事）。
+            boolean secure = getSharedPreferences(Dest.PREFS, MODE_PRIVATE)
+                    .getBoolean("security_enabled", false);
             o.put("auto_accept", true);
-            // 侧载自用端：显式保持免配对（同网段发现即可传）。核心默认已改为 closed（安全默认，
-            // 供上架端使用），这里显式声明，避免手机端跟着核心默认变成必须配对、影响现有体验。
-            o.put("trust_mode", "open");
+            o.put("trust_mode", secure ? "closed" : "open");
             JSONArray allow = new JSONArray();
             allow.put(dest.getAbsolutePath());
             o.put("allow", allow);

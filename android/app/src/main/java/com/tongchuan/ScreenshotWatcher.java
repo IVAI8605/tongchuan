@@ -13,6 +13,9 @@ import java.io.File;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.Map;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Set;
 
@@ -25,15 +28,55 @@ import java.util.Set;
  */
 public final class ScreenshotWatcher {
     private static final String TAG = "TONGCHUAN-SHOT";
-    private static final Set<String> seen = Collections.synchronizedSet(new HashSet<String>());
+    /// 去重集合。用 LRU 而不是「超过 2000 就全清」：全清之后同一批截图若再收到
+    /// CLOSE_WRITE/MOVED_TO 事件会被当成新文件重复上传。
+    private static final int SEEN_MAX = 2000;
+    private static final Map<String, Boolean> seen = new LinkedHashMap<String, Boolean>(256, 0.75f, false) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, Boolean> eldest) {
+            return size() > SEEN_MAX;
+        }
+    };
+
+    /// 去重登记：第一次见到返回 true（应当发送），见过返回 false。
+    private static synchronized boolean markSeen(String key) {
+        return seen.put(key, Boolean.TRUE) == null;
+    }
+
     private static final List<FileObserver> observers = new ArrayList<>();
     private static long startedAt = 0;
 
     private ScreenshotWatcher() {
     }
 
+    /// 设置里「截图自动发送」的开关键。默认关：截图常含聊天记录、验证码、证件，
+    /// 静默上传属于用户不知情的隐私外泄，必须由用户显式打开。
+    static final String PREF_ENABLED = "screenshot_auto_send";
+
+    /// 开关是否已打开（默认 false）。
+    public static boolean isEnabled(Context ctx) {
+        return ctx.getSharedPreferences("tongchuan", Context.MODE_PRIVATE)
+                .getBoolean(PREF_ENABLED, false);
+    }
+
+    /// 读写开关。打开时立刻开始监听，关闭时立刻停止。
+    public static synchronized void setEnabled(Context ctx, boolean on) {
+        ctx.getSharedPreferences("tongchuan", Context.MODE_PRIVATE)
+                .edit().putBoolean(PREF_ENABLED, on).apply();
+        if (on) {
+            start(ctx);
+        } else {
+            stop();
+        }
+    }
+
     public static synchronized void start(Context ctx) {
         stop();
+        // 用户没开这个功能就什么都不做——常驻接收开着不代表用户同意上传截图。
+        if (!isEnabled(ctx)) {
+            android.util.Log.i(TAG, "截图自动发送未开启，不监听");
+            return;
+        }
         startedAt = System.currentTimeMillis();
         // 未授予「所有文件访问」时，Android 11+ 的分区存储会让公共 Pictures/DCIM 的
         // FileObserver 收不到任何事件——功能看起来「开着但从不触发」。明确记一条日志，
@@ -62,11 +105,7 @@ public final class ScreenshotWatcher {
                     // 截图写入可能分几个事件，等文件稳定后再发；按绝对路径去重，
                     // 避免同时监听 Screenshots 和它的父目录时把同一张图发两遍。
                     final String key = file.getAbsolutePath();
-                    // 常驻运行时 seen 会一直增长；超过阈值清一次，避免内存缓慢上涨。
-                    if (seen.size() > 2000) {
-                        seen.clear();
-                    }
-                    if (!seen.add(key)) {
+                    if (!markSeen(key)) {
                         return;
                     }
                     new Thread(() -> {

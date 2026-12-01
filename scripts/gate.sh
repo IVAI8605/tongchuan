@@ -13,26 +13,33 @@ bad()  { echo "FAIL  $*"; fail=1; }
 
 # 目标目录沿用 _tool，避免在含中文的项目名路径里跑 ring 的 ar
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$(cd ../.. && pwd)/_tool/build/tongchuan-target}"
-export TMPDIR="${TMPDIR:-$(pwd)/cache/tmp}"
+# 构建缓存不放 /vol1（SSD 系统分区）：统一落 /vol5 的 _devcache，与 PartZ 等项目的约定一致。
+# 可用 DEV_CACHE 覆盖；目录不存在时退回项目内 cache/tmp（保证脚本仍能跑）。
+DEV_CACHE="${DEV_CACHE:-/vol5/1000/10.8T-5/_devcache/tongchuan}"
+if [ -d "$DEV_CACHE" ]; then
+  export TMPDIR="${TMPDIR:-$DEV_CACHE/tmp}"
+else
+  export TMPDIR="${TMPDIR:-$(pwd)/cache/tmp}"
+fi
 mkdir -p "$TMPDIR"
 
-echo "== 1/6 格式（cargo fmt --check）=="
+echo "== 1/7 格式（cargo fmt --check）=="
 if cargo fmt --all -- --check >/tmp/tc_fmt.$$ 2>&1; then ok fmt; else bad fmt; sed -n '1,40p' /tmp/tc_fmt.$$; fi
 rm -f /tmp/tc_fmt.$$
 
-echo "== 2/6 Clippy（生产代码 -D warnings）=="
+echo "== 2/7 Clippy（生产代码 -D warnings）=="
 if cargo clippy --workspace --lib --bins --all-features -- -D warnings >/tmp/tc_clippy.$$ 2>&1; then
   ok clippy
 else bad clippy; grep -E "^error|^warning: " /tmp/tc_clippy.$$ | head -40; fi
 rm -f /tmp/tc_clippy.$$
 
-echo "== 3/6 单元 + 端到端测试 =="
+echo "== 3/7 单元 + 端到端测试 =="
 if cargo test --workspace >/tmp/tc_test.$$ 2>&1; then
   ok "test（$(grep -c 'test result: ok' /tmp/tc_test.$$) 组）"
 else bad test; grep -E "FAILED|panicked|error\[|test result: FAILED" /tmp/tc_test.$$ | head -30; fi
 rm -f /tmp/tc_test.$$
 
-echo "== 4/6 禁吞错 / 禁锁中毒 expect =="
+echo "== 4/7 禁吞错 / 禁锁中毒 expect =="
 # 4a. 锁中毒 expect（跨线程 panic 会 abort 整个进程）——必须是 unwrap_or_else(into_inner) 或显式处理
 poison=$(grep -rn --include=*.rs -E '\.expect\("[a-z_ ]*poisoned"\)' crates src 2>/dev/null || true)
 if [ -z "$poison" ]; then ok "no poisoned-expect"; else bad "poisoned-expect"; echo "$poison" | head -20; fi
@@ -40,7 +47,7 @@ if [ -z "$poison" ]; then ok "no poisoned-expect"; else bad "poisoned-expect"; e
 todo=$(grep -rn --include=*.rs -E '\b(todo!|unimplemented!)\s*\(' crates src 2>/dev/null || true)
 if [ -z "$todo" ]; then ok "no todo!/unimplemented!"; else bad "todo! present"; echo "$todo" | head -20; fi
 
-echo "== 4c/6 JNI 导出 <-> Java 声明 一致性 =="
+echo "== 4c/7 JNI 导出 <-> Java 声明 一致性 =="
 # 历史坑：Rust 导出了 validateConfig 但 TcNative.java 没声明（多余导出，不报错但没人用）；
 # 反过来 Java 声明了 Rust 没导出才是致命的（UnsatisfiedLinkError）。两个方向都查。
 jni_rs=crates/tc-jni/src/lib.rs
@@ -69,12 +76,25 @@ else
   echo "SKIP  JNI 一致性（找不到 $jni_rs 或 $jni_java）"
 fi
 
-echo "== 5/6 明文密钥 / 私钥不进库 =="
+echo "== 5/7 明文密钥 / 私钥不进库 =="
 # 只查「会被提交」的源码/脚本/文档；_keys/、cache/、*.log 本身已在 .gitignore
 leak=$(git grep -nE 'BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY' -- ':!*.md' 2>/dev/null || true)
 if [ -z "$leak" ]; then ok "no private key in tree"; else bad "private key blob"; echo "$leak" | head; fi
 
-echo "== 6/6 fpk 打包自洽（可选）=="
+echo "== 6/7 安卓 release 包不得带调试后门 =="
+# MainActivity 是 exported（分享入口需要），任何「由 Intent 触发、能读私有目录/能外送文件」
+# 的调试通路都会变成后门：一条 adb am start 就能把 identity.key 发走（v1.6.2 实测复现过）。
+# 所以这里按「关键词」硬拦，不允许再出现这类入口。
+backdoor=$(git grep -nE 'tc_cmd|maybeRunProbe|TONGCHUAN-PROBE' -- 'android/app/src/main' 2>/dev/null \
+  | grep -v '^.*:[0-9]*: *//' || true)
+if [ -z "$backdoor" ]; then
+  ok "no intent-triggered debug backdoor"
+else
+  bad "发现 Intent 触发的调试后门（会把私有目录外送，必须删除）"
+  echo "$backdoor" | head -10
+fi
+
+echo "== 7/7 fpk 打包自洽（可选）=="
 if [ "${SKIP_FPK:-0}" = "1" ]; then echo "SKIP  fpk (SKIP_FPK=1)";
 elif command -v python3 >/dev/null 2>&1; then
   if python3 -c "import ast,sys; ast.parse(open('fpk/build-fpk.py',encoding='utf-8').read())" 2>/dev/null; then ok "fpk script parses"; else bad "fpk script syntax"; fi

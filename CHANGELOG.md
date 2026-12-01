@@ -3,11 +3,52 @@
 > 面向使用者的变更记录。时间用 24 小时制、精确到分钟，同一版本只保留一条。
 > 早期开发历史与逐次验证台账保留在私有归档仓库，本文件只保留结论性内容。
 
-## v1.6.3 — 待发（PC 真机验证待补）
+## v1.6.3 — 2026-12-01
 
-> 第四轮审查（Windows 桌面壳 + 三套 Web 前端）的修复。协议仍 `0.20`。
-> **注意：Windows 端改动尚未在 Windows 构建机上验证**（机器临时离线），
-> 发版前必须补：`scripts/build-desktop.ps1` 实跑、桌面壳出包、右键菜单不崩。
+> 第四轮审查（Windows 桌面壳 + Web 前端 + 基础设施 + Android 层）的修复。协议仍 `0.20`。
+> **Windows 端改动尚未在 Windows 构建机上实测**（机器临时离线），其余均已真机/本地验证。
+
+### 安全（Android，最严重）
+
+- **修复：release 包内置可被任意应用触发的后门，能外送 TLS 身份私钥。**
+  `MainActivity` 是 `exported="true"`（分享入口需要），而 `onCreate` 里无条件调用
+  `maybeRunProbe(intent)`，全程没有 `BuildConfig.DEBUG`、没有权限校验、没有调用方身份检查。
+  后果：同机任意应用或一条 adb 命令就能把 `/data/data/com.tongchuan/files/identity`
+  外送到任意地址，拿到 `identity.key`（P-256 私钥）与 `identity.cer` 后可离线冒充本机 TLS 身份。
+  **已在真机复现：一条 `am start ... --es tc_cmd send --es tc_paths '["…/identity"]'`
+  把私钥完整传了出来，且私钥与证书公钥逐字节匹配。**
+  修复：整段删除（119 行），连同 `tc_cmd`/`tc_target`/`tc_fp`/`tc_paths`/`tc_dest`/`tc_timeout`
+  这套 extra 协议一起删。另加门禁：`scripts/gate.sh` 出现这些关键词即 FAIL。
+  真机复验：同一载荷不再产生任何探针输出。
+- 修复：`tc_cmd=dump-log` 能把 `ops-log.jsonl`（含内网 IP、设备名、传输元数据）搬到
+  可被 `adb pull`/任意文件管理器读取的位置。随上条一并删除。
+- 修复：截图自动发送以前在 `ReceiverService.onCreate` 里**无条件启动**，用户既关不掉
+  也不知道它存在；而目标是「最后一次发送过的设备」，等于截图会静默发给某个具体的人。
+  改为显式开关、**默认关**，设置页写清后果。真机复验：`截图自动发送未开启，不监听`。
+- 修复：手机端 `trust_mode` 硬编码 `"open"`（同网段谁都能推文件），而设置页文案写的是
+  「未批准的电脑一律拒绝」——文案与行为相反。改为跟「安全功能」开关联动。
+- 修复：`FileServeProvider.getType()` 未做越界校验，持有 URI 的应用能靠「返回 MIME 还是
+  抛异常」探测接收目录外某路径是否存在。
+- 修复：`BootReceiver` 不必导出（只收受保护广播），收窄攻击面。
+
+### 稳定性（Android）
+
+- 修复：改接收目录触发 `recreate()` 后，`tc-send`/`tc-send-progress` 线程仍持有旧 Activity
+  强引用在跑（整棵视图树泄漏），并向已销毁 Activity 投递 UI 更新。`onDestroy` 置 `sendAborted`，
+  10 处 `runOnUiThread` 统一换成带 `isDestroyed` 判断的 `uiPost`。
+- 修复：发送循环里 `SendService.start` 无 try/catch，Android 12+ 后台起前台服务抛异常会杀死
+  线程，导致 `running[0]=false` 永不执行 → 进度轮询无限空转、「开始发送」永久灰掉。
+- 修复：`SendService` 的 `intent == null` 分支没调 `startForeground`，5 秒后会
+  `RemoteServiceException` 崩掉整个进程（可能正在接收文件）。
+- 修复：落点对话框开着时列表被清空，点旧行号数组越界崩溃。
+- 修复：顶栏只用 `recvRunning`（服务活着），端口 bind 失败时会显示「常驻接收中」而设置页
+  显示「启动失败」。改成三态，用 `statusOk`（端口真的在听）判定。
+- 修复：`onCreate` 主线程做 JNI 磁盘 IO（读 trust.jsonl，首次还要生成密钥对）；
+  `refreshTrustAsync` 每次新建线程（每秒 tick 会反复创建）。改异步 + 去重。
+- 修复：扫码页 `Surface` 从不释放，反复切前后台每轮泄漏一个 native Surface。
+- 修复：截图去重集合「超过 2000 就全清」，清空后同一批截图可能被重复上传。改 LRU。
+- 修复：`cache/tc-pick` 成功复制的文件永不清理，长期使用持续膨胀。启动时清理 7 天前的副本。
+- 修复：`KeepAliveService.isEnabled` 只看服务列表不看无障碍总开关，部分 ROM 下会误报「已开启」。
 
 - 修复（安全 · 可被同网段任意设备触发的 panic）：`windows-gui` 右键菜单刷新时按**字节**切指纹
   `&p.fp[..8]`。指纹来自 UDP 公告、未经校验，若第 8 字节落在多字节字符中间（如 `"中中中"`

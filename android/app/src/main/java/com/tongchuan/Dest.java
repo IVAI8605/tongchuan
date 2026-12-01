@@ -183,6 +183,39 @@ public final class Dest {
      * 有些 provider 既没有真实路径也不暴露 fd 目标（例如第三方网盘），
      * 与其让「选择文件」永远报错，不如复制后发送——代价是占一份缓存。
      */
+    /// 清掉 cache/tc-pick 下超过 maxAgeMs 的副本。
+    /// 「分享到通传」把文件复制进缓存后，成功发送的副本以前永不删除，
+    /// 长期使用会让 cache/ 持续膨胀（系统只在存储极紧张时才清 cacheDir）。
+    static void prunePickCache(Context ctx, long maxAgeMs) {
+        File root = new File(ctx.getCacheDir(), "tc-pick");
+        if (!root.isDirectory()) {
+            return;
+        }
+        long cutoff = System.currentTimeMillis() - maxAgeMs;
+        File[] kids = root.listFiles();
+        if (kids == null) {
+            return;
+        }
+        for (File k : kids) {
+            if (k.isDirectory()) {
+                File[] files = k.listFiles();
+                if (files != null) {
+                    for (File f : files) {
+                        if (f.lastModified() < cutoff) {
+                            // 删的是应用自己的缓存副本，源文件仍在用户选择的位置
+                            // ignore-failed-delete
+                            f.delete();
+                        }
+                    }
+                }
+                File[] left = k.listFiles();
+                if (left != null && left.length == 0) {
+                    k.delete();
+                }
+            }
+        }
+    }
+
     private static String copyToCache(Context ctx, Uri uri) {
         File tmp = null;
         try {

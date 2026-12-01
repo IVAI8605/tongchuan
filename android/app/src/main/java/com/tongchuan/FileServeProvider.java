@@ -86,6 +86,15 @@ public class FileServeProvider extends ContentProvider {
         // 先按扩展名查系统 MIME 表，再退回 URLConnection 猜测；
         // 猜不到时仍给 `*/*`，让系统弹「选择打开方式」而不是直接报没有应用。
         String path = pathOf(uri);
+        // 与 openFile/query 同样校验越界：不查的话，持有 URI 的应用能靠「返回 MIME 还是抛异常」
+        // 探测接收目录外某个路径是否存在（例如 identity.key）。虽然拿不到内容，但能确认存在性。
+        if (path.isEmpty()) {
+            return "*/*";
+        }
+        File base = Dest.current(getContext()).getAbsoluteFile();
+        if (!within(base, new File(path).getAbsoluteFile())) {
+            return "*/*";
+        }
         String name = new File(path).getName();
         int dot = name.lastIndexOf('.');
         if (dot > 0 && dot < name.length() - 1) {

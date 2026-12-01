@@ -93,6 +93,14 @@ public class SendService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent == null) {
+            // 同样是被 startForegroundService 起来的，不调 startForeground 就会在 5 秒后
+            // 抛 RemoteServiceException 把整个进程干掉（可能正在接收文件）。
+            // 先挂一个瞬时前台通知再停，成对收尾。
+            try {
+                startForeground(NOTICE_ID, build("正在结束…"));
+                stopForeground(STOP_FOREGROUND_REMOVE);
+            } catch (Exception ignored) {
+            }
             stopSelf();
             return START_NOT_STICKY;
         }

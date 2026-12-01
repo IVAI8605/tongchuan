@@ -47,9 +47,19 @@ foreach ($p in @((Join-Path $tauriDir 'Cargo.toml'), (Join-Path $tauriDir 'tauri
 }
 
 # 4) 出 NSIS 安装包
+# tauri build 会自己调 `cargo metadata`，但 npx 起的子进程不一定继承到 cargo 的 PATH
+# （实测报 program not found）。这里显式把 cargo 所在目录塞进 PATH。
+$cargoDir = Split-Path -Parent $cargo
+if ($cargoDir -and ($env:PATH -notlike "*$cargoDir*")) {
+    $env:PATH = "$cargoDir;$env:PATH"
+}
+# tauri 用的是 npx.cmd；PowerShell 里直接写 npx 在部分 ExecutionPolicy 下会被拦
+$npx = (Get-Command npx.cmd -ErrorAction SilentlyContinue).Source
+if (-not $npx) { $npx = (Get-Command npx -ErrorAction SilentlyContinue).Source }
+if (-not $npx) { throw "找不到 npx（需要 Node.js）" }
 Push-Location $tauriDir
 try {
-    & npx '@tauri-apps/cli@2.13.0' build
+    & $npx '@tauri-apps/cli@2.13.0' build
     if ($LASTEXITCODE -ne 0) { throw "tauri build 失败（exit=$LASTEXITCODE）" }
 } finally { Pop-Location }
 Write-Output "DESKTOP PASS"

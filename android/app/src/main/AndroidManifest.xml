@@ -95,9 +95,11 @@
 
 
 
+        <!-- 只监听 BOOT_COMPLETED / MY_PACKAGE_REPLACED，两者都是受保护广播（仅系统可发），
+             不需要导出。收窄攻击面。 -->
         <receiver
             android:name=".BootReceiver"
-            android:exported="true">
+            android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
