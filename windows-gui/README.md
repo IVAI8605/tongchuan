@@ -9,7 +9,7 @@
 windows-gui/
 ├── src-tauri/          Tauri 应用（Rust）
 │   ├── Cargo.toml
-│   ├── tauri.conf.json  productName=通传 version=1.5.1 bundle=nsis
+│   ├── tauri.conf.json  productName=通传 version=1.6.3 bundle=nsis
 │   ├── capabilities/    窗口/托盘权限
 │   ├── icons/icon.ico
 │   ├── bin/tc.exe       构建前放入（来自 cargo build -p tongchuan）
@@ -27,7 +27,7 @@ copy target\release\tc.exe windows-gui\src-tauri\bin\tc.exe
 # 2) 出安装包（首次会下载 tauri-cli 与依赖）
 cd windows-gui\src-tauri
 npx @tauri-apps\cli@2 build
-# 产物：target\release\bundle\nsis\通传_1.5.1_x64-setup.exe
+# 产物：target\release\bundle\nsis\通传_1.6.3_x64-setup.exe
 ```
 
 ## 形态
