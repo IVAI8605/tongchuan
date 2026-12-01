@@ -54,6 +54,12 @@ export CARGO_TARGET_DIR=$DEV_CACHE/cargo-verify-target   # 或 cargo-android-tar
 - 当前状态与待办看 `项目状态卡.md`（本地工作状态，不入库）。
 - 现行文档只看 `docs/README.md`；旧版规划、实测报告和归档已移到项目外隔离区（`cache/DSH/20261117-通传精简/旧文档/docs-old/`），需要追溯再翻。
 
+### 技能文件（由本项目维护）
+
+- `skills/tongchuan-tc/SKILL.md` 是本项目维护的 DSH 技能（`tongchuan-tc`），随版本更新。
+- 改完跑 `bash scripts/install-skill.sh` 同步到 `$DSH_HOME/skills/tongchuan-tc/`；脚本会先备份旧版再覆盖。
+- 技能里的「部署版路径 / 端口 / 退出码 / 版本号」以实测为准，升级版本时一并更新。
+
 ### Linux 包构建
 
 - 一律在 Linux 服务器本机原生编译，不做 Windows 交叉编译（本机没有 zig / musl-gcc / cargo-zigbuild，交叉编译也从未验证过）。
