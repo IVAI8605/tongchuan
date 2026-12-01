@@ -1,7 +1,10 @@
 package com.tongchuan.ui
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -11,6 +14,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -19,6 +24,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
@@ -104,21 +113,22 @@ fun SendScreen(controller: TcController) {
                     )
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        ui.pickedItems.take(3).forEach { name ->
-                            Text(
-                                text = name,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        if (ui.pickedItems.size > 3) {
-                            Text(
-                                text = "还有 ${ui.pickedItems.size - 3} 项",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                        // v1.8.0：已选项支持长按菜单（删除此项 / 清空已选）。
+                        // 控制器最多给 8 条名字 + 一条「…共 N 项」摘要，摘要行不参与长按。
+                        ui.pickedItems.forEachIndexed { index, name ->
+                            if (name.startsWith("…共 ")) {
+                                Text(
+                                    text = name,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            } else {
+                                PickedRow(
+                                    name = name,
+                                    onRemove = { controller.removePickedAt(index) },
+                                    onClear = { controller.clearPickedItems() },
+                                )
+                            }
                         }
                     }
                 }
@@ -266,6 +276,45 @@ fun SendScreen(controller: TcController) {
                 TextButton(onClick = { controller.dismissCancelDialog() }) { Text("继续发送") }
             },
         )
+    }
+}
+
+/**
+ * 已选项行（v1.8.0）：长按弹出「删除此项 / 清空已选」。
+ * 单击不做动作，避免误触；菜单锚在行上，与网页端右键/长按菜单行为一致。
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun PickedRow(name: String, onRemove: () -> Unit, onClear: () -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        Text(
+            text = name,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .fillMaxWidth()
+                .combinedClickable(onClick = {}, onLongClick = { expanded = true })
+                .padding(vertical = 2.dp),
+        )
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            DropdownMenuItem(
+                text = { Text("删除此项") },
+                onClick = {
+                    expanded = false
+                    onRemove()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("清空已选") },
+                onClick = {
+                    expanded = false
+                    onClear()
+                },
+            )
+        }
     }
 }
 

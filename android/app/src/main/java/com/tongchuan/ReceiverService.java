@@ -294,7 +294,7 @@ public class ReceiverService extends Service {
         File dest = Dest.current(this);
         JSONObject o = new JSONObject();
         try {
-            o.put("alias", "手机-" + Build.MODEL);
+            o.put("alias", "手机-" + DeviceName.friendly(this));
             o.put("listen", "0.0.0.0:28718");
             o.put("manage", "127.0.0.1:28719");
             o.put("destination", dest.getAbsolutePath());

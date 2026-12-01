@@ -177,7 +177,7 @@ public final class ScreenshotWatcher {
             JSONArray paths = new JSONArray();
             paths.put(file.getAbsolutePath());
             SendService.start(ctx, addr, fp, paths.toString(), "",
-                    ReceiverService.identityDir(ctx).getAbsolutePath(), Build.MODEL, false, "");
+                    ReceiverService.identityDir(ctx).getAbsolutePath(), DeviceName.friendly(ctx), false, "");
             Log.i(TAG, "截图已送入发送队列 " + file.getName());
         } catch (Exception e) {
             Log.w(TAG, "截图发送启动失败", e);

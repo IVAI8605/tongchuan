@@ -145,7 +145,9 @@ fn json_output_for_core_commands() {
     assert!(v["version"].as_str().is_some());
 
     // discover：短超时，输出 DISCOVER 事件
+    // 测试进程只绑回环：否则 Windows 防火墙会为 target/debug/tc.exe 弹授权框。
     let out = bin()
+        .env("TC_BIND_LOOPBACK", "1")
         .args(["--json", "discover", "--timeout", "1"])
         .output()
         .unwrap();
@@ -360,6 +362,7 @@ fn peer_rejection_exits_3() {
     drop(f);
 
     let mut daemon = bin()
+        .env("TC_BIND_LOOPBACK", "1")
         .arg("daemon")
         .arg("--config")
         .arg(&cfg)

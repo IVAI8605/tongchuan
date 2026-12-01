@@ -20,6 +20,42 @@ pub const LEGACY_DISCOVERY_PORT: u16 = 53318;
 pub const DEFAULT_MANAGE_PORT: u16 = 28719;
 const DISCOVERY_PORTS: [u16; 2] = [DISCOVERY_PORT, LEGACY_DISCOVERY_PORT];
 
+/// 发现/回执类 socket 的绑定地址。
+///
+/// 正式运行必须绑 `0.0.0.0`，否则局域网内其它设备发现不到本机。
+/// 测试进程只绑回环：Windows 防火墙对「新程序 + 通配地址监听」会弹一次授权框，
+/// 而 cargo 测试可执行文件在 `target/*/deps` 下带哈希文件名，重建一次换一个名字，
+/// 每轮门禁都会重新弹框并在系统里堆一条 tc_core-<hash> 规则。
+/// 测试不需要局域网可达，收敛到回环能根治这个问题；`TC_BIND_LOOPBACK=1`
+/// 供本机手工跑 CLI/守护进程时主动使用（例如不想让防火墙放行开发版时）。
+fn bind_ip() -> Ipv4Addr {
+    if cfg!(test) || runs_from_cargo_deps() || env_flag("TC_BIND_LOOPBACK") {
+        Ipv4Addr::LOCALHOST
+    } else {
+        Ipv4Addr::UNSPECIFIED
+    }
+}
+
+/// cargo 的测试/示例可执行文件都落在 `.../deps/<名字>-<哈希>.exe`。
+/// 集成测试链接的是正常编译的库，`cfg!(test)` 在库里为 false，所以还要看进程路径。
+fn runs_from_cargo_deps() -> bool {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| {
+            exe.parent()
+                .and_then(|dir| dir.file_name())
+                .map(|n| n == "deps")
+        })
+        .unwrap_or(false)
+}
+
+fn env_flag(name: &str) -> bool {
+    matches!(
+        std::env::var(name).as_deref(),
+        Ok("1") | Ok("true") | Ok("TRUE")
+    )
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Announcement {
     pub device: DeviceInfo,
@@ -77,7 +113,9 @@ fn announce_ports(a: &Announcement, ports: &[u16]) -> io::Result<()> {
 /// 免得受本机正在跑的旧版守护进程影响。
 fn announce_to(a: &Announcement, port: u16) -> io::Result<()> {
     let payload = encode(a)?;
-    let sock = UdpSocket::bind("0.0.0.0:0")?;
+    // 绑回环时组播/广播那两条会发送失败，被下面的 `let _` 忽略；
+    // 回环那条仍能送达，测试与同机两进程验证都靠它。
+    let sock = UdpSocket::bind((bind_ip(), 0))?;
     sock.set_broadcast(true)?;
     sock.set_multicast_loop_v4(true)?;
     let _ = sock.send_to(&payload, (DISCOVERY_GROUP, port));
@@ -109,7 +147,7 @@ pub fn announcement_for(
 fn bind_shared(port: u16) -> io::Result<UdpSocket> {
     mod win {
         use std::io;
-        use std::net::UdpSocket;
+        use std::net::{Ipv4Addr, UdpSocket};
         use std::os::windows::io::FromRawSocket;
 
         const AF_INET: i32 = 2;
@@ -136,7 +174,7 @@ fn bind_shared(port: u16) -> io::Result<UdpSocket> {
             fn closesocket(s: usize) -> i32;
         }
 
-        pub fn open(port: u16) -> io::Result<UdpSocket> {
+        pub fn open(ip: Ipv4Addr, port: u16) -> io::Result<UdpSocket> {
             unsafe {
                 let s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
                 if s == INVALID_SOCKET {
@@ -158,7 +196,9 @@ fn bind_shared(port: u16) -> io::Result<UdpSocket> {
                 let sa = SockAddrIn {
                     family: AF_INET as u16,
                     port: port.to_be(),
-                    addr: 0,
+                    // SockAddrIn 的地址字段要的是网络字节序，`from_ne_bytes` 保证
+                    // 内存里的字节顺序与 octets 一致（回环 = 7F 00 00 01）。
+                    addr: u32::from_ne_bytes(ip.octets()),
                     zero: [0; 8],
                 };
                 let rc = bind(
@@ -178,14 +218,14 @@ fn bind_shared(port: u16) -> io::Result<UdpSocket> {
     // 先用标准库建一个临时 socket，保证 Winsock 已初始化：
     // 没初始化时直接调 ws2_32 的 socket 会拿到 WSANOTINITIALISED。
     let _ = UdpSocket::bind(("127.0.0.1", 0));
-    win::open(port)
+    win::open(bind_ip(), port)
 }
 
 #[cfg(unix)]
 fn bind_shared(port: u16) -> io::Result<UdpSocket> {
     mod unix {
         use std::io;
-        use std::net::UdpSocket;
+        use std::net::{Ipv4Addr, UdpSocket};
         use std::os::unix::io::FromRawFd;
 
         const AF_INET: i32 = 2;
@@ -228,7 +268,7 @@ fn bind_shared(port: u16) -> io::Result<UdpSocket> {
             }
         }
 
-        pub fn open(port: u16) -> io::Result<UdpSocket> {
+        pub fn open(ip: Ipv4Addr, port: u16) -> io::Result<UdpSocket> {
             unsafe {
                 let fd = socket(AF_INET, SOCK_DGRAM, 0);
                 if fd < 0 {
@@ -245,7 +285,8 @@ fn bind_shared(port: u16) -> io::Result<UdpSocket> {
                 let sa = SockAddrIn {
                     family: AF_INET as u16,
                     port: port.to_be(),
-                    addr: 0,
+                    // 与 Windows 分支同理：地址字段需要网络字节序
+                    addr: u32::from_ne_bytes(ip.octets()),
                     zero: [0; 8],
                 };
                 let rc = bind(
@@ -262,13 +303,13 @@ fn bind_shared(port: u16) -> io::Result<UdpSocket> {
             }
         }
     }
-    unix::open(port)
+    unix::open(bind_ip(), port)
 }
 
 /// 其余平台（本项目未发布）退回普通绑定，保持可编译。
 #[cfg(not(any(windows, unix)))]
 fn bind_shared(port: u16) -> io::Result<UdpSocket> {
-    UdpSocket::bind(("0.0.0.0", port))
+    UdpSocket::bind((bind_ip(), port))
 }
 
 /// 收公告直到超时；按「IP + 指纹」去重，并过滤掉自己发的包。
@@ -306,7 +347,7 @@ fn reply_to_ports(from: SocketAddr, a: &Announcement, ports: &[u16]) {
     let mut r = a.clone();
     r.reply = true;
     if let Ok(payload) = encode(&r) {
-        if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
+        if let Ok(sock) = UdpSocket::bind((bind_ip(), 0)) {
             // 不知道对端是旧端口还是新端口：两份都发，重复包会被对端按地址去重。
             for port in ports.iter().copied() {
                 let _ = sock.send_to(&payload, SocketAddr::new(from.ip(), port));
@@ -345,7 +386,7 @@ fn listen_ports_each(
     let mut socks = Vec::new();
     for (index, port) in ports.iter().copied().enumerate() {
         let sock = match bind_shared(port).or_else(|first| {
-            UdpSocket::bind(("0.0.0.0", port)).map_err(|second| {
+            UdpSocket::bind((bind_ip(), port)).map_err(|second| {
                 io::Error::new(
                     second.kind(),
                     format!("发现端口 UDP {port} 无法监听：{first}；普通绑定也失败：{second}"),
@@ -502,7 +543,7 @@ mod tests {
     fn two_listeners_can_share_the_discovery_port() {
         // 用一次性端口而不是 53318：本机可能还跑着旧版守护进程（没设 SO_REUSEADDR），
         // Windows 会直接拒绝任何后来者，测出来的就不是本次改动的问题了。
-        let probe = UdpSocket::bind(("0.0.0.0", 0)).unwrap();
+        let probe = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
         let port = probe.local_addr().unwrap().port();
         drop(probe);
 

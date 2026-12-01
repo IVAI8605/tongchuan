@@ -74,6 +74,11 @@ details[open] summary::after{content:"－"}
 #dropList li span{flex:1;min-width:0}
 #dropList li button{background:var(--surface);color:var(--muted);border:1px solid var(--line);padding:2px 10px;font-size:12px}
 #dropWrap.dragover{border-color:var(--accent);background:var(--accent-soft)}
+/* v1.8.0：已选路径的长按/右键菜单，与 APP 端同一组操作 */
+#dropList li{user-select:none;-webkit-user-select:none;touch-action:manipulation}
+.drop-menu{position:fixed;z-index:80;display:none;min-width:148px;padding:6px;background:var(--surface);border:1px solid var(--line);border-radius:10px;box-shadow:var(--shadow)}
+.drop-menu button{display:block;width:100%;padding:8px 12px;border:0;border-radius:6px;background:transparent;color:inherit;text-align:left;font-size:13px}
+.drop-menu button:hover{background:var(--accent-soft)}
 .guide-entry{display:flex;align-items:center;gap:14px;flex-wrap:wrap;border-top:1px solid var(--line);margin-top:18px;padding-top:16px}
 .guide-entry div{flex:1;min-width:200px}
 .guide-entry strong{font-size:14px}
@@ -137,6 +142,7 @@ details[open] summary::after{content:"－"}
   <div id="dropWrap">
     <span class="label">拖入的路径（可多个，合并成一次传输）</span>
     <ul id="dropList"></ul>
+    <div id="dropMenu" class="drop-menu"></div>
     <p class="empty" id="dropEmpty" style="margin:6px 0 0">把文件 / 文件夹直接拖到窗口里就加到这里；连同上方输入框的路径一起发送。</p>
   </div>
   <div id="browseMask" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.35);z-index:50"></div>
@@ -400,11 +406,59 @@ var dropPaths=[]
 function renderDrop(){
   var el=document.getElementById('dropList'),empty=document.getElementById('dropEmpty')
   if(!el||!empty)return
+  hideDropMenu()
   el.innerHTML=dropPaths.map(function(p,i){
-    return '<li><span title="'+esc(p)+'">'+esc(p)+'</span><button data-drop="'+i+'" title="从待发送里移除">移除</button></li>'
+    return '<li data-idx="'+i+'"><span title="'+esc(p)+'">'+esc(p)+'</span><button data-drop="'+i+'" title="从待发送里移除">移除</button></li>'
   }).join('')
   empty.style.display=dropPaths.length?'none':'block'
 }
+// v1.8.0：长按（触摸 550ms）或右键已选项，弹出与 APP 一致的「删除此项 / 清空已选」。
+// 菜单是 fixed 定位，坐标要夹在视口内，避免贴边时点不到。
+var dropMenuIndex=-1
+function hideDropMenu(){
+  var m=document.getElementById('dropMenu')
+  if(m)m.style.display='none'
+  dropMenuIndex=-1
+}
+function showDropMenu(x,y,index){
+  var m=document.getElementById('dropMenu');if(!m)return
+  dropMenuIndex=index
+  m.innerHTML='<button data-dm="remove">删除此项</button><button data-dm="clear">清空已选</button>'
+  m.style.display='block'
+  m.style.left=Math.max(8,Math.min(x,window.innerWidth-m.offsetWidth-8))+'px'
+  m.style.top=Math.max(8,Math.min(y,window.innerHeight-m.offsetHeight-8))+'px'
+}
+document.getElementById('dropList').addEventListener('contextmenu',function(e){
+  var li=e.target.closest('li[data-idx]');if(!li)return
+  e.preventDefault()
+  showDropMenu(e.clientX,e.clientY,parseInt(li.getAttribute('data-idx'),10))
+})
+// 「移除」按钮的点击处理统一放在下方原有的监听里：v1.8.0 初版这里又绑了一次，
+// 点一次会连着删两项（两个监听各 splice 一次），真机点按才发现，别再重复绑定。
+document.getElementById('dropMenu').addEventListener('click',function(e){
+  var b=e.target.closest('button[data-dm]');if(!b)return
+  var act=b.getAttribute('data-dm'),i=dropMenuIndex
+  hideDropMenu()
+  if(act==='remove'&&i>=0&&i<dropPaths.length){dropPaths.splice(i,1);renderDrop()}
+  else if(act==='clear'&&dropPaths.length){dropPaths=[];renderDrop()}
+})
+document.addEventListener('click',function(e){
+  if(!e.target.closest('#dropMenu')&&!e.target.closest('#dropList'))hideDropMenu()
+})
+;(function(){
+  var list=document.getElementById('dropList'),timer=null
+  if(!list)return
+  list.addEventListener('touchstart',function(e){
+    var li=e.target.closest('li[data-idx]');if(!li)return
+    var t=e.touches[0]
+    timer=setTimeout(function(){
+      timer=null
+      showDropMenu(t.clientX,t.clientY,parseInt(li.getAttribute('data-idx'),10))
+    },550)
+  },{passive:true})
+  list.addEventListener('touchmove',function(){if(timer){clearTimeout(timer);timer=null}},{passive:true})
+  list.addEventListener('touchend',function(){if(timer){clearTimeout(timer);timer=null}},{passive:true})
+})()
 window.tcDrop=function(paths){
   if(!paths)return
   if(typeof paths==='string')paths=[paths]

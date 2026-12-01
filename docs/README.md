@@ -5,7 +5,7 @@
 
 ## 版本与协议
 
-- 版本号唯一来源：根 `Cargo.toml` 的 `workspace.package.version`（当前 `1.7.0`；三端同号发，Windows / Android / fpk 都按这个唯一来源出 1.7.0 包；协议仍 `0.20`）。
+- 版本号唯一来源：根 `Cargo.toml` 的 `workspace.package.version`（当前 `1.8.0`；三端同号发，Windows / Android / fpk 都按这个唯一来源出包；协议仍 `0.20`）。
 - 传输协议固定在 `crates/tc-core/src/session.rs` 的 `0.20`，与包版本解耦；门禁只比主次版本，`0.20.x` 各端互通。
 
 ## 运维记录
@@ -80,6 +80,14 @@ GRADLE_USER_HOME=$PWD/cache/gradle-home gradle --no-daemon :app:assembleRelease 
 
 **签名**：release 默认走正式密钥——构建时用环境变量 `TC_KEYSTORE_PROPS` 指向一份 `keystore.properties`（含 `storeFile/storePassword/keyAlias/keyPassword`）即启用；未设置则退回 debug（开发包）。密钥与密码放在仓库外受保护目录（如项目根 `_keys/android/`），不入库。
 
+**Windows 本机出包（2026-12-01 实测）**：工具链齐全时可直接构建，不需要安卓构建机。
+
+- `scripts/android/build-apk.ps1` 会先跑跨项目规范检查；只想验证功能时可单独跑 `scripts/android/build-android.ps1`（只出 `.so`），再用 Gradle 打包。
+- 项目在 SMB 网络盘上时 Gradle 做不了增量状态跟踪（`packageDebugResources` 会报无法计算 MD5），
+  把 `android/` 复制到本地盘再构建：排除 `build/`、`cache/`，并在复制目录的上一级放一份 `Cargo.toml` 供版本号读取。
+- `android/local.properties` 的 Windows 路径必须用正斜杠（`sdk.dir=D:/.../Sdk`）：Java Properties 会吞掉反斜杠转义，
+  写成 `D:\...` 会被 AGP 判成「文件名、目录名或卷标语法不正确」。
+
 ## Windows 构建
 
 在 Windows 构建机（需 Rust + Node + WebView2）：
@@ -94,6 +102,27 @@ pwsh -NoProfile -File scripts\build-desktop.ps1
 ```bash
 python3 fpk/build-fpk.py      # 产物：dist/tongchuan-<版本>-linux-x64.fpk（版本读 Cargo）
 ```
+
+## 本机运行与测试（端口 / 防火墙）
+
+- 端口：UDP `28718` 发现（同时兼容旧 `53318`）、TCP `28718` 传输、TCP `28719` 管理页。
+- 测试进程默认只绑回环：`crates/tc-core/src/discover.rs` 的 `bind_ip()` 在 cargo 测试可执行文件
+  （`target/*/deps` 下带哈希名）或设了 `TC_BIND_LOOPBACK=1` 时绑 `127.0.0.1`，正式二进制仍绑 `0.0.0.0`。
+  这样每次重建都不会被 Windows 防火墙当成「新程序」再弹一次授权框。
+- 需要放行时不要按程序放行（deps 下文件名带哈希，重建即失效），用按端口规则：
+
+```powershell
+pwsh -NoProfile -File scripts\windows-firewall.ps1 -Status          # 看现状（默认）
+pwsh -NoProfile -File scripts\windows-firewall.ps1 -Apply           # 需管理员：建 4 条按端口规则
+pwsh -NoProfile -File scripts\windows-firewall.ps1 -Remove          # 需管理员：撤销
+pwsh -NoProfile -File scripts\windows-firewall.ps1 -CleanTestRules  # 需管理员：清 tc_core-<hash> 残留
+```
+
+  规则名：`通传 发现 UDP 28718`、`通传 发现 UDP 53318`、`通传 传输 TCP 28718`、`通传 管理 TCP 28719`，
+  组 `通传（按端口）`，仅 Private、仅本子网；也可直接 `Remove-NetFirewallRule -Group '通传（按端口）'` 撤销。
+  脚本不会自己弹 UAC，需在管理员 PowerShell 里运行。
+- 已有的 `通传 入站` / `通传 入站（公用，限本地子网）` 是按正式安装程序的规则，保留不动；
+  按端口规则只为开发版与测试覆盖同样的端口。
 
 ## 约定
 

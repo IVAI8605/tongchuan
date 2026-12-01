@@ -575,6 +575,22 @@ public class TcController {
         ui.setPickedText(sb.toString());
     }
 
+    /**
+     * 长按已选项里的「删除此项」（v1.8.0）。
+     * index 对应 pickedItems 展示的前 8 项，与 pickedPaths 同序；越界直接忽略。
+     */
+    public void removePickedAt(int index) {
+        if (index < 0 || index >= pickedPaths.size()) return;
+        pickedPaths.remove(index);
+        updatePickedLabel(0);
+    }
+
+    /** 长按菜单里的「清空已选」（v1.8.0）。 */
+    public void clearPickedItems() {
+        pickedPaths.clear();
+        updatePickedLabel(0);
+    }
+
     private void updateTargetLabel() {
         refreshDestinations();
         if (selectedPeers.isEmpty()) {
@@ -616,7 +632,7 @@ public class TcController {
         final String identityDir = ReceiverService.identityDir(activity).getAbsolutePath();
         ui.setDestText("查询中…");
         new Thread(() -> {
-            String out = TcNative.listDestinations(t[0], t[1], pair, identityDir, Build.MODEL);
+            String out = TcNative.listDestinations(t[0], t[1], pair, identityDir, DeviceName.friendly(activity));
             uiPost(() -> applyDestinations(t[0], out));
         }, "tc-dests").start();
     }
@@ -932,7 +948,7 @@ public class TcController {
 
     private void issuePairCode(boolean forceNew) {
         final String dir = ReceiverService.identityDir(activity).getAbsolutePath();
-        final String name = "手机-" + Build.MODEL;
+        final String name = "手机-" + DeviceName.friendly(activity);
         final android.content.SharedPreferences prefs =
                 activity.getSharedPreferences(Dest.PREFS, Activity.MODE_PRIVATE);
         new Thread(() -> {
@@ -1150,7 +1166,7 @@ public class TcController {
                 // 所以单台失败只记一笔并继续下一台。
                 try {
                     SendService.start(activity, t[0], t[1], pathsJson, pairCode, identityDir,
-                            Build.MODEL, force, batchDest);
+                            DeviceName.friendly(activity), force, batchDest);
                 } catch (Exception e) {
                     android.util.Log.w("TONGCHUAN-SEND", "启动发送服务失败: " + e);
                     failures.add(who + "：无法启动发送服务（" + e.getMessage() + "）");
