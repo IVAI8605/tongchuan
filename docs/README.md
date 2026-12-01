@@ -5,7 +5,7 @@
 
 ## 版本与协议
 
-- 版本号唯一来源：根 `Cargo.toml` 的 `workspace.package.version`（当前 `1.6.3`；三端同号发，Windows / Android / fpk 都按这个唯一来源出 1.6.3 包；协议仍 `0.20`）。
+- 版本号唯一来源：根 `Cargo.toml` 的 `workspace.package.version`（当前 `1.7.0`；三端同号发，Windows / Android / fpk 都按这个唯一来源出 1.7.0 包；协议仍 `0.20`）。
 - 传输协议固定在 `crates/tc-core/src/session.rs` 的 `0.20`，与包版本解耦；门禁只比主次版本，`0.20.x` 各端互通。
 
 ## 运维记录
@@ -25,6 +25,12 @@
 | `tests/` | 集成测试（端到端、并发、信任门禁） |
 
 运行数据在项目根的 `identity/`、`logs/`、`queue/`、`received/`（含设备私钥），不入库。
+
+## 软件内更新（1.7.0）
+
+- 检查/下载：`tc update check [--json]`、`tc update download --dest DIR [--json]`；GitHub 为主源，123 网盘备用入口由 Release 正文里的分享链接提供。
+- 安卓在设置页「软件更新」，Windows 在托盘「检查更新…」；两端启动后都会静默检查一次。
+- 改发布流程时注意：资产按后缀匹配（`*.apk` / `*setup.exe` / `*.fpk`），校验值取 Release 资产的 `digest`，别写死文件名。
 
 ## 常用命令
 
