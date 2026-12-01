@@ -24,7 +24,7 @@
 | `configs/` | 配置模板与 systemd unit 模板 |
 | `tests/` | 集成测试（端到端、并发、信任门禁） |
 
-运行数据在项目根的 `identity/`、`logs/`、`queue/`、`received/`（含设备私钥），不入库。
+运行数据在项目根的 `identity/`、`logs/`、`queue/`、`received/`（含设备私钥），不入库；`identity.key` / `identity.cer` 另在 `.gitignore` 按文件名兜底。
 
 ## 软件内更新（1.7.0）
 
@@ -44,6 +44,17 @@ pwsh -NoProfile -File scripts/verify.ps1   # 门禁：构建→测试→回环�
 ```
 
 > `target-dir` 要指向项目外的纯 ASCII 目录（中文路径会让 `ring` 链接失败）；别用系统盘 `/tmp`。
+
+## 质量门禁补充（2026-12-01）
+
+- `scripts/gate.sh` 第 4 类新增 **4d：回归类型静态检查**（`scripts/check-regression-types.sh`，带反例/正例自测）：
+  只读句柄做需要写权限的调用（Windows 会 `ERROR_ACCESS_DENIED`）、测试数据里 TOML 双引号包 Windows 路径、
+  域名解析只取第一条地址。
+- 第 5 类改为 `scripts/check-private-keys.sh`：按索引 blob 同时查 PEM 与 DER（PKCS#8 / SEC1，
+  覆盖 Ed25519/RSA/EC 的算法 OID），带 `--self-test`；`.gitignore` 已按文件名兜底 `identity.key` / `identity.cer`。
+- 更新下载并发：`tc-core/src/update.rs` 用进程内单槽 `try_lock`，第二个下载直接拒绝，并有并发用例；
+  跨进程（桌面壳 sidecar 与手动 CLI）仍可能并跑，靠桌面单实例规避。
+- 身份文件绝不入库；历史上曾误提交，已于 2026-12-01 重写历史并强推，泄漏身份已轮换。
 
 ## Android 构建
 

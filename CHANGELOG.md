@@ -31,9 +31,34 @@
 - Windows 安装用 PowerShell `-EncodedCommand` 起一次性脚本，避开中文安装路径与 cmd 的 OEM 代码页问题。
 - 托盘新增「检查更新…」；启动静默检查失败不打扰用户，手动检查才展示错误原因。
 
+### 修复（2026-12-01 复查）
+
+- **Windows 接收文件全部失败（`os error 5`）**：收尾刷盘对已关闭的句柄按只读方式重开，
+  Windows 的 `FlushFileBuffers` 要求句柄带写权限，返回「拒绝访问」，每个文件都在 finalize 被判失败。
+  改为可写重开再 fsync。修前 Windows 上多组 e2e/tc-jni 用例失败，修后全绿。
+- **更新检查只连第一条地址**：域名解析出多个地址时只取第一个，本机 IPv6 没有路由就直接失败。
+  改为逐个尝试，全部失败才报错。
+- **更新下载并发写同一 `.part`**：增加进程内单槽闸，第二个并发下载立即拒绝（「已有更新包正在下载」），
+  不再互相删写临时文件；补并发用例锁住。跨进程（桌面壳 sidecar 与手动 CLI）仍可能并跑，靠桌面单实例规避。
+- **测试配置 TOML 转义**：测试把 Windows 路径写进 TOML 双引号字符串，`C:\Users` 的 `\U` 被当成转义，
+  daemon 起不来导致用例误报「连接被拒」；改用单引号字面量。
+
+### 安全与仓库卫生（2026-12-01）
+
+- **公开历史里的设备私钥**：`identity.cer` / `identity.key` 曾被以 D 盘绝对路径的形式提交，
+  私钥（P-256，指纹 `928a60e6…`）在公开仓库可读。处置：`.git` 完整备份后 `git filter-repo` 重写全部历史，
+  `main` 与标签强推重写；D 盘旧身份移入备份并重新生成（新指纹 `89fe4bf4…`），回环握手校验通过；
+  泄漏指纹在 NAS 信任列表与各端现行身份中均不存在。
+- **门禁补 DER 私钥检测**：新增 `scripts/check-private-keys.sh`，按索引 blob 同时查 PEM 与 DER
+  （PKCS#8 / SEC1，覆盖 Ed25519/RSA/EC 的算法 OID），带 `--self-test`；`.gitignore` 追加
+  `identity.key` / `identity.cer` 兜底；新增 `.gitattributes` 固定 `*.sh` 为 LF。
+- **已知风险**：GitHub 对 force push 前的不可达对象有保留期，旧 SHA 的 raw 直链可能仍能访问，
+  待其自动 GC；泄漏私钥已轮换且不被任何端信任，不再做进一步远端操作。
+
 ### 验证
 
-- `cargo test --workspace` 全绿；`bash scripts/gate.sh` 7 类门禁全过。
+- `cargo test --workspace` 全绿；`bash scripts/gate.sh` 7 类门禁全过（第 4 类新增 4d：
+  只读句柄做写权限调用（Windows 语义）/ 测试 TOML 转义 / 地址只取首条，三类静态回归检查带自测）。
 - 真实网络：`tc update check --json` 打 GitHub API 成功（当前 1.6.3 vs latest 1.6.3 → `available=false`）；
   本地假服务器验证「有新版 → 下载 → sha256 校验 → 落盘」全链路。
 - 安卓 `assembleRelease` + `testDebugUnitTest` 通过（新增 `UpdaterTest` 覆盖版本比较与 123 网盘链接解析）。
