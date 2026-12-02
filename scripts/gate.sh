@@ -110,6 +110,25 @@ else
   echo "SKIP  安卓构建脚本不存在"
 fi
 
+echo "== 4f/7 安卓老系统发送权限链 =="
+# 2026-12-03 真机踩到：Android 8.1 上「选好文件 → 开始发送 → 两个目标同时报连接中断」，
+# 原始提示 Permission denied (os error 13)。根因是 API 26–32 没有「所有文件访问」，
+# 而应用从没申请过 READ_EXTERNAL_STORAGE，Rust 按真实路径开文件一律 EACCES。
+# 三道防线任一丢失都会复发，所以全部静态盯着：清单声明、运行时申请、选择阶段可读性兜底。
+mf=android/app/src/main/AndroidManifest.xml
+ctrl=android/app/src/main/java/com/tongchuan/TcController.java
+dest=android/app/src/main/java/com/tongchuan/Dest.java
+miss=""
+grep -q 'android.permission.READ_EXTERNAL_STORAGE' "$mf" 2>/dev/null || miss="$miss 清单声明"
+grep -q 'ensureStorageReadPermission' "$ctrl" 2>/dev/null || miss="$miss 运行时申请"
+grep -q 'READ_EXTERNAL_STORAGE' "$ctrl" 2>/dev/null || miss="$miss 权限名"
+grep -q 'canRead()' "$dest" 2>/dev/null || miss="$miss 可读性兜底"
+if [ -z "$miss" ]; then
+  ok "老系统发送权限链完整（清单 + 运行时申请 + 可读性兜底）"
+else
+  bad "安卓发送权限链缺失：$miss"
+fi
+
 echo "== 5/7 明文密钥 / 私钥不进库 =="
 # 2026-12-01：原实现只 grep 文本 PEM，漏掉了 DER 形式的 identity.key（二进制里没有
 # "PRIVATE KEY" 字样）。现在按索引 blob 逐个查 PEM + DER，并跑一次自测防止检测本身失效。

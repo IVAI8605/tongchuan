@@ -425,23 +425,23 @@ public final class Dest {
         // 已拿到「所有文件访问」时直接按路径读，否则交给下面的 provider 分支去试。
         if ("file".equals(uri.getScheme())) {
             String p = uri.getPath();
-            return p != null && new File(p).isFile() ? p : null;
+            return readable(p) ? p : null;
         }
         String p = resolveDocumentPath(uri);
-        if (p != null) {
+        if (readable(p)) {
             return p;
         }
         // v0.13.1：相册选择器（media documents）给的是 image:12345 这种 id，
         // 先按 id 去 MediaStore 还原真实路径；还原成功就不必复制到缓存，
         // 首页摘要与对端落点也就不会退化成缓存目录名或「已选文件」。
         p = resolveMediaDocumentPath(ctx, uri);
-        if (p != null) {
+        if (readable(p)) {
             return p;
         }
         // Android 13+ 相册选择器（media picker）既没有 documentId 也查不到 _data，
         // 只能靠已打开的 fd 反查真实路径——这是「从内部存储选文件也失败」的主因
         p = resolveViaFd(ctx, uri);
-        if (p != null) {
+        if (readable(p)) {
             return p;
         }
         try (android.database.Cursor c = ctx.getContentResolver().query(
@@ -449,7 +449,7 @@ public final class Dest {
                 null, null, null)) {
             if (c != null && c.moveToFirst()) {
                 String data = c.getString(0);
-                if (data != null && new File(data).isFile()) {
+                if (readable(data)) {
                     return data;
                 }
             }
@@ -458,6 +458,18 @@ public final class Dest {
         }
         // 最后兜底：复制到应用缓存再发，保证「选择文件」这个入口永远能用
         return copyToCache(ctx, uri);
+    }
+
+    /**
+     * 还原出来的真实路径能不能真的打开。
+     *
+     * v1.8.1 真机踩到：Android 12 及以下没有「所有文件访问」，应用又没拿到
+     * READ_EXTERNAL_STORAGE 时，docId 照样能还原出 /storage/emulated/0/… 这样的路径，
+     * 但 Rust 侧一开文件就是 EACCES(13)，界面还会把这条本地错误显示成「对方已关闭接收」。
+     * 所以在选择阶段就校验可读性，读不到直接退回「复制到缓存」，不让坏路径进待发送列表。
+     */
+    private static boolean readable(String path) {
+        return path != null && new File(path).isFile() && new File(path).canRead();
     }
 
     /** 「所有文件访问」是否已授权；没授权时只能写应用私有目录。 */

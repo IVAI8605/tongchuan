@@ -10,6 +10,7 @@ import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.InputType;
@@ -151,6 +152,8 @@ public class TcController {
         refreshTrustAsync();
         // 记住上次选过的发送目标，避免每次都要重新发现
         restoreSendTarget();
+        // v1.8.1：老系统（API 26–32）按真实路径发文件要先拿到存储读权限，否则发送必挂 EACCES
+        ensureStorageReadPermission();
         ui.setReceiveDirText(receiveDirText());
         shownDest = Dest.current(activity).getAbsolutePath();
         // 从分享菜单进来的要先把文件收下，再让用户选目标
@@ -545,8 +548,7 @@ public class TcController {
         } else {
             java.util.LinkedHashMap<String, Integer> groups = new java.util.LinkedHashMap<>();
             for (String p : pickedPaths) {
-                File parent = new File(p).getParentFile();
-                String name = parent == null ? "手机存储" : parent.getName();
+                String name = folderLabel(new File(p).getParentFile());
                 Integer old = groups.get(name);
                 groups.put(name, old == null ? 1 : old + 1);
             }
@@ -573,6 +575,21 @@ public class TcController {
         }
         ui.setPickedItems(items);
         ui.setPickedText(sb.toString());
+    }
+
+    /**
+     * 待发送摘要里的文件夹名。
+     * 内部存储根目录的 File.getName() 就是「0」（/storage/emulated/0），
+     * 直接显示会变成「已选择「0」文件夹」，真机上一眼看不懂，统一叫「手机存储」。
+     */
+    private static String folderLabel(File parent) {
+        if (parent == null) {
+            return "手机存储";
+        }
+        if (parent.equals(Environment.getExternalStorageDirectory())) {
+            return "手机存储";
+        }
+        return parent.getName();
     }
 
     /**
@@ -1413,6 +1430,18 @@ public class TcController {
                     + "下一步：把手机、电脑、NAS 升到同一版本（0.5.x 之间也要看块大小是否一致）。\n"
                     + "原始提示：" + r;
         }
+        // v1.8.1：读源文件失败（EACCES/ENOENT）以前会被下面那条「os error」兜住，
+        // 于是手机自己没权限也被说成「对方已关闭接收」，两个目标一起报同样的错，用户完全没法判断。
+        if (lr.contains("permission denied") || lr.contains("operation not permitted")) {
+            return "读不到手机上的源文件：系统没给通传存储权限，或文件已被移动/删除。\n"
+                    + "下一步：在系统设置里给通传打开「存储」权限，或重新选一次文件再发。\n"
+                    + "原始提示：" + r;
+        }
+        if (lr.contains("no such file") || lr.contains("not a directory")) {
+            return "所选文件已经不在手机上了（可能被移动或删除）。\n"
+                    + "下一步：重新选一次文件再发。\n"
+                    + "原始提示：" + r;
+        }
         if (lr.contains("os error") || lr.contains("timed out")
                 || lr.contains("connection") || lr.contains("reset")) {
             return "连接中断：对方可能已关闭接收、切了网络，或不在同一个 Wi-Fi。\n"
@@ -2163,6 +2192,25 @@ public class TcController {
             activity.requestPermissions(
                     new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1);
         }
+    }
+
+    /**
+     * v1.8.1：Android 12 及以下（API 26–32）发送时是按真实路径读源文件的，
+     * 没有 READ_EXTERNAL_STORAGE 就一律 EACCES(13)；应用从来没申请过这条权限，
+     * 真机上表现为「选好了文件，点发送，两台目标都报连接中断」。
+     * 30 及以上另有「所有文件访问」，但那是可选授权，这里统一把读权限要下来更稳。
+     * 用户拒绝也不影响发送：Dest 会在选择阶段发现路径读不到，自动复制到缓存再发。
+     */
+    private void ensureStorageReadPermission() {
+        if (Build.VERSION.SDK_INT > 32) {
+            return;
+        }
+        if (activity.checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE)
+                == PackageManager.PERMISSION_GRANTED) {
+            return;
+        }
+        activity.requestPermissions(
+                new String[]{Manifest.permission.READ_EXTERNAL_STORAGE}, 3);
     }
 
     private int dp(int v) {

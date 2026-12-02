@@ -22,6 +22,13 @@
 - **安装包路径校验过弱**：`update_install` 原先只校验文件名后缀 `*setup.exe`，任意目录下的同名程序都会被静默安装执行。
   现在要求安装包必须位于 `%APPDATA%\com.tongchuan.desktop\updates\` 内（双方 canonicalize 后比对父目录），
   目录外一律拒绝，并加了「目录内放行 / 同级目录、同名兄弟目录、嵌套子目录、不存在文件全部拒绝」的用例。
+- **安卓 8.1 上发送必失败，还会把错记到对方头上**：真机（Android 8.1 / API 27）选好文件点「开始发送」，
+  两个目标同时报「连接中断：对方可能已关闭接收」，原始提示 `Permission denied (os error 13)`。
+  根因是 API 26–32 没有「所有文件访问」，应用又从未申请 `READ_EXTERNAL_STORAGE`，内核按真实路径开源文件就是 EACCES；
+  而 `friendlyFailure` 把所有 `os error` 都归成「连接中断」。现在三层一起补：启动时申请存储读权限、
+  选择阶段校验路径真的可读（读不到自动复制到缓存再发）、错误提示区分「读不到本机源文件」与「对方断网」。
+- **待发送摘要把内部存储根目录显示成「0」**：`/storage/emulated/0` 下直接选文件时摘要会写「已选择「0」文件夹」，
+  改为统一显示「手机存储」。
 
 ### 门禁
 
@@ -30,7 +37,9 @@
 - **CI 补跑本地那套静态闸**：`check-regression-types.sh`、`check-private-keys.sh` 都进 `invariants` job
   （先 `--self-test` 再扫），另加一条静态检查，确认安卓构建脚本仍带 JVM 单测。
 - **安卓构建脚本真正执行 JVM 单测**：`build-apk.ps1` 由只跑 `assembleRelease` 改为先 `testDebugUnitTest`
-  再打包（17 项用例：Updater 5 / DeviceName 2 / TcController 8 / OpsLog 2），单测红就不出包。
+  再打包（19 项用例：Updater 5 / DeviceName 2 / TcController 10 / OpsLog 2），单测红就不出包。
+- **门禁盯住安卓发送权限链**：`gate.sh` 新增 4f，静态确认「清单声明 + 运行时申请 + 可读性兜底」三道都在，
+  少任意一道就 FAIL——这条 bug 正是三道全缺才在现场炸出来的。
 - **安卓构建目录挪到本地盘**：项目在 SMB 网盘上时 Gradle 删除 build 输出会报 `The handle is invalid`，
   第二次构建必挂；原先靠手写的 `D:\_tc-build\android-init.gradle` 绕过，脚本本身没兜住。
   现在由 `scripts/android/local-build-dir.gradle` 注入（默认 `%TEMP%\tc-android-build`，可用
@@ -45,8 +54,10 @@
 ### 验证
 
 - `bash scripts/gate.sh` GATE PASS（11 组 Rust 测试 + 四类静态回归检查含自测 + 安卓构建脚本检查）。
-- 桌面壳 `cargo test` 3/3 通过（含新增路径校验用例）；安卓 `testDebugUnitTest` 17/17 通过，
+- 桌面壳 `cargo test` 3/3 通过（含新增路径校验用例）；安卓 `testDebugUnitTest` 19/19 通过，
   `assembleRelease` 在本地产出 APK 成功。
+- 真机（华为 DUB-AL00，Android 8.1）：1.8.1 覆盖安装后手机 → PC 实传成功（`received\0\partz_ui.png`，62,413 B）；
+  PC → 手机实传同样成功（`verdict=OK`）。
 
 ## v1.8.0 — 2026-12-01
 

@@ -48,6 +48,24 @@ public class TcControllerTest {
         assertTrue(TcController.friendlyFailure("bad pair code", "").contains("配对码不对"));
     }
 
+    /**
+     * v1.8.1 真机回归：手机没有存储读权限时 Rust 侧开文件就是 EACCES(13)，
+     * 以前会被当成「连接中断」甩给对端，两个目标一起报同样的错。
+     */
+    @Test
+    public void friendly_permission_denied_blames_local_not_peer() {
+        String s = TcController.friendlyFailure("Permission denied (os error 13)", "");
+        assertTrue(s, s.contains("读不到手机上的源文件"));
+        assertTrue(s, !s.contains("对方可能已关闭接收"));
+    }
+
+    @Test
+    public void friendly_missing_source_file() {
+        String s = TcController.friendlyFailure("No such file or directory (os error 2)", "");
+        assertTrue(s, s.contains("已经不在手机上"));
+        assertTrue(s, !s.contains("对方可能已关闭接收"));
+    }
+
     @Test
     public void friendly_unknown() {
         assertEquals("发送失败：未知原因", TcController.friendlyFailure("", ""));
