@@ -14,7 +14,8 @@ use std::io::{BufRead, BufReader, Read};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -30,6 +31,17 @@ pub struct UpdateState {
     cache: Mutex<Option<(Instant, Value)>>,
     /// 正在下载的 tc.exe 进程号，供「取消」使用
     download_pid: Mutex<Option<u32>>,
+    /// 同步占位：从 `update_start` 进门就置位，直到下载线程收尾才清。
+    /// 只在 spawn 之后写 `download_pid` 有一个空窗期，连点会起两个 tc.exe 抢写同一个 `.part`。
+    starting: AtomicBool,
+    /// 用户点过取消。下载线程据此把「被杀掉」解释成取消，而不是下载失败。
+    cancel: AtomicBool,
+}
+
+/// 这些锁只保护一两个短字段，中毒了也没有半截状态，直接取回内部值继续用；
+/// 用 `unwrap()` 会让同进程任一线程再 panic 一次就永久炸命令。
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn data_dir(app: &AppHandle) -> Result<PathBuf, String> {
@@ -120,14 +132,14 @@ fn enrich(mut v: Value) -> Value {
 pub fn check_cached(app: &AppHandle, force: bool) -> Result<Value, String> {
     let state = app.state::<UpdateState>();
     if !force {
-        if let Some((at, v)) = state.cache.lock().unwrap().as_ref() {
+        if let Some((at, v)) = lock(&state.cache).as_ref() {
             if at.elapsed() < CACHE_TTL {
                 return Ok(v.clone());
             }
         }
     }
     let v = enrich(check_sync()?);
-    *state.cache.lock().unwrap() = Some((Instant::now(), v.clone()));
+    *lock(&state.cache) = Some((Instant::now(), v.clone()));
     Ok(v)
 }
 
@@ -139,17 +151,54 @@ pub async fn update_check(app: AppHandle, force: Option<bool>) -> Result<Value, 
 }
 
 /// 起后台下载；进度通过 `update-progress` 事件推给窗口，完成发 `update-ready`。
+///
+/// 占位是在这里**同步**抢的：界面连点两下、或者取消后立刻再点，第二次会直接拿到「正在下载」，
+/// 不会起第二个 tc.exe 去截断第一个正在写的 `.part`（tc.exe 自己的锁只在单进程内有效）。
 #[tauri::command]
 pub fn update_start(app: AppHandle) -> Result<(), String> {
-    let data = data_dir(&app)?;
-    let dest = data.join("updates");
-    let handle = app.clone();
-    std::thread::spawn(move || match download_sync(&handle, &dest) {
-        Ok(path) => {
-            let _ = handle.emit("update-ready", json!({ "path": path }));
+    {
+        let state = app.state::<UpdateState>();
+        if state.starting.swap(true, Ordering::SeqCst) {
+            return Err("更新包正在下载，请等它结束".to_string());
         }
+        // 新一轮下载，清掉上一轮留下的取消标记
+        state.cancel.store(false, Ordering::SeqCst);
+    }
+    let dest = match data_dir(&app) {
+        Ok(data) => data.join("updates"),
         Err(e) => {
-            let _ = handle.emit("update-error", json!({ "message": e }));
+            app.state::<UpdateState>()
+                .starting
+                .store(false, Ordering::SeqCst);
+            return Err(e);
+        }
+    };
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        // 兜住线程里的 panic：否则占位永远不放，界面从此点不动「立即更新」
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            download_sync(&handle, &dest)
+        }))
+        .unwrap_or_else(|_| Err("下载线程异常退出，请重试".to_string()));
+        let cancelled = {
+            let state = handle.state::<UpdateState>();
+            // 先读取消标记再放开占位：反过来的话，新一轮下载可能插在中间把标记清掉，被取消的这轮就报成失败
+            let cancelled = state.cancel.swap(false, Ordering::SeqCst);
+            state.starting.store(false, Ordering::SeqCst);
+            cancelled
+        };
+        if cancelled {
+            // 被杀的 tc.exe 退出码非 0，不能当成下载失败报给用户
+            let _ = handle.emit("update-cancelled", json!({}));
+            return;
+        }
+        match result {
+            Ok(path) => {
+                let _ = handle.emit("update-ready", json!({ "path": path }));
+            }
+            Err(e) => {
+                let _ = handle.emit("update-error", json!({ "message": e }));
+            }
         }
     });
     Ok(())
@@ -172,9 +221,16 @@ fn download_sync(app: &AppHandle, dest: &Path) -> Result<String, String> {
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("启动下载失败：{e}"))?;
-    {
+    let pid = child.id();
+    let cancel_early = {
         let state = app.state::<UpdateState>();
-        *state.download_pid.lock().unwrap() = Some(child.id());
+        *lock(&state.download_pid) = Some(pid);
+        // 取消可能抢先于这里：那时 taskkill 还看不到 pid，只能自己收掉
+        state.cancel.load(Ordering::SeqCst)
+    };
+    if cancel_early {
+        // 取消抢先于 pid 落表时 taskkill 找不到进程，这里兜底；杀不掉就交给后面的退出码判断
+        let _ = child.kill();
     }
     // stderr 单独线程收：边读 stdout 边等，避免管道写满把子进程卡死
     let mut stderr = child.stderr.take();
@@ -217,7 +273,11 @@ fn download_sync(app: &AppHandle, dest: &Path) -> Result<String, String> {
     let status = child.wait().map_err(|e| format!("等待下载结束失败：{e}"))?;
     {
         let state = app.state::<UpdateState>();
-        *state.download_pid.lock().unwrap() = None;
+        let mut slot = lock(&state.download_pid);
+        // 只清自己，别把下一轮刚写进去的 pid 抹掉
+        if *slot == Some(pid) {
+            *slot = None;
+        }
     }
     if !status.success() {
         let err = err_thread.join().unwrap_or_default();
@@ -231,10 +291,13 @@ fn download_sync(app: &AppHandle, dest: &Path) -> Result<String, String> {
     installer.ok_or_else(|| "下载结束但没有拿到安装包路径".to_string())
 }
 
+/// 取消下载：先立「已取消」的旗，再杀进程。
+/// 顺序不能反：反了的话 tc.exe 被杀、线程先看到非 0 退出码，界面就会把「已取消」闪成「下载失败」。
 #[tauri::command]
 pub fn update_cancel(app: AppHandle) {
     let state = app.state::<UpdateState>();
-    let pid = *state.download_pid.lock().unwrap();
+    state.cancel.store(true, Ordering::SeqCst);
+    let pid = *lock(&state.download_pid);
     if let Some(pid) = pid {
         let _ = Command::new("taskkill")
             .args(["/PID", &pid.to_string(), "/F", "/T"])
@@ -277,6 +340,16 @@ pub fn update_open(app: AppHandle, url: String) {
         .status();
 }
 
+/// 安装包必须就躺在 `…\com.tongchuan.desktop\updates\` 里（不多不少一层）。
+/// 只校验后缀等于把「任意目录下任意 *setup.exe」都交给 `Start-Process` 执行，
+/// 页面被注入或参数被伪造时就成了本地提权/任意程序执行的入口。
+fn installer_allowed(updates_dir: &Path, path: &Path) -> bool {
+    let (Ok(dir), Ok(p)) = (updates_dir.canonicalize(), path.canonicalize()) else {
+        return false;
+    };
+    p.parent() == Some(dir.as_path())
+}
+
 #[tauri::command]
 pub fn update_install(app: AppHandle, installer: String) -> Result<(), String> {
     let path = PathBuf::from(&installer);
@@ -290,6 +363,10 @@ pub fn update_install(app: AppHandle, installer: String) -> Result<(), String> {
         .to_ascii_lowercase();
     if !name.ends_with("setup.exe") {
         return Err("这不是通传的 Windows 安装包，已拒绝执行".to_string());
+    }
+    let updates = data_dir(&app)?.join("updates");
+    if !installer_allowed(&updates, &path) {
+        return Err("安装包不在更新目录里，已拒绝执行".to_string());
     }
     if !is_installed() {
         return Err("当前是免安装版，请到发布页手动下载新版；自动升级只支持安装版".to_string());
@@ -400,5 +477,42 @@ mod tests {
     #[test]
     fn ps_quote_doubles_single_quotes() {
         assert_eq!(ps_quote("C:\\it's"), "C:\\it''s");
+    }
+
+    #[test]
+    fn only_installers_inside_the_updates_dir_are_allowed() {
+        // 回归：以前只看后缀 `*setup.exe`，任意目录的任意同名程序都会被静默安装执行。
+        let root = std::env::temp_dir().join(format!("tc-installer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let updates = root.join("updates");
+        let sibling = root.join("updates2");
+        let nested = updates.join("sub");
+        for d in [&updates, &sibling, &nested] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let inside = updates.join("tongchuan_1.8.1_x64-setup.exe");
+        let beside = root.join("tongchuan_1.8.1_x64-setup.exe");
+        let lookalike = sibling.join("tongchuan_1.8.1_x64-setup.exe");
+        let deeper = nested.join("tongchuan_1.8.1_x64-setup.exe");
+        for f in [&inside, &beside, &lookalike, &deeper] {
+            std::fs::write(f, b"stub").unwrap();
+        }
+
+        assert!(
+            installer_allowed(&updates, &inside),
+            "更新目录里的安装包应放行"
+        );
+        for bad in [&beside, &lookalike, &deeper] {
+            assert!(
+                !installer_allowed(&updates, bad),
+                "目录外的安装包必须拒绝: {}",
+                bad.display()
+            );
+        }
+        assert!(
+            !installer_allowed(&updates, &updates.join("不存在-setup.exe")),
+            "不存在的文件必须拒绝"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

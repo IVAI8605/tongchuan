@@ -106,6 +106,7 @@ const listen = (evt, cb) => window.__TAURI__.event.listen(evt, e => cb(e.payload
 
 let info = null;          // 最近一次检查结果
 let downloading = false;
+let cancelling = false;   // 已点取消，等主进程回 update-cancelled
 
 const $ = id => document.getElementById(id);
 const show = (el, on) => el.classList.toggle('hidden', !on);
@@ -168,7 +169,7 @@ async function check(force) {
 }
 
 async function start() {
-  if (downloading) return;
+  if (downloading || cancelling) return;
   downloading = true;
   show($('install'), false);
   show($('later'), true);
@@ -180,15 +181,31 @@ async function start() {
   try {
     await invoke('update_start');
   } catch (e) {
+    const msg = String(e);
+    // 主进程那边已经有一个下载在跑（连点/另一个窗口）：别把界面切成失败，等进度事件
+    if (msg.includes('正在下载')) {
+      setStatus('已经有一个下载在进行，等它结束。', 'warn');
+      return;
+    }
     downloading = false;
-    setStatus('下载没能开始：' + e, 'err');
+    $('later').textContent = '稍后';
+    $('progress-wrap').classList.remove('show');
+    setStatus('下载没能开始：' + msg, 'err');
   }
 }
 
 function done() {
   downloading = false;
+  cancelling = false;
+  $('later').disabled = false;
   $('later').textContent = '稍后';
   $('progress-wrap').classList.remove('show');
+}
+
+function cancelled() {
+  done();
+  setStatus('已取消下载。', 'warn');
+  show($('install'), true);
 }
 
 $('close').onclick = () => invoke('update_hide');
@@ -196,10 +213,12 @@ $('retry').onclick = () => check(true);
 $('install').onclick = start;
 $('later').onclick = () => {
   if (downloading) {
+    if (cancelling) return;   // 已经点过一次，等主进程回话
+    cancelling = true;
+    $('later').disabled = true;
+    $('later').textContent = '正在取消…';
+    setStatus('正在取消…', 'warn');
     invoke('update_cancel');
-    done();
-    setStatus('已取消下载。', 'warn');
-    show($('install'), true);
     return;
   }
   invoke('update_later', { version: info && info.latest ? info.latest : '' });
@@ -208,6 +227,7 @@ $('mirror').onclick = () => info && info.mirror && invoke('update_open', { url: 
 $('page').onclick = () => info && info.page && invoke('update_open', { url: info.page });
 
 listen('update-progress', p => {
+  if (cancelling) return;   // 取消中，别让滞后的进度把「正在取消…」盖掉
   const pct = Math.max(0, Math.min(100, p.pct || 0));
   $('bar').style.width = pct + '%';
   const mb = p.total ? (p.total / 1048576).toFixed(1) : '';
@@ -215,6 +235,7 @@ listen('update-progress', p => {
   setStatus('正在下载…' + (mb ? ' 共 ' + mb + ' MB' : ''));
 });
 listen('update-ready', async p => {
+  if (cancelling) { cancelled(); return; }
   done();
   setStatus('下载完成，正在启动安装程序。安装期间通传会退出，装完会自动打开。');
   try {
@@ -223,7 +244,10 @@ listen('update-ready', async p => {
     setStatus('启动安装失败：' + e, 'err');
   }
 });
+listen('update-cancelled', () => cancelled());
 listen('update-error', p => {
+  // 取消瞬间 tc.exe 被杀的退出码也会走到 error，这种情况统一按「已取消」展示
+  if (cancelling) { cancelled(); return; }
   done();
   setStatus(String(p && p.message ? p.message : p), 'err');
   show($('retry'), true);
