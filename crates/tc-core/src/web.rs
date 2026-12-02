@@ -1490,7 +1490,7 @@ mod tests {
     /// 会把 identity.key / manage.pwd / config.toml 一起递归打包出去。
     #[test]
     fn send_rejects_parent_of_sensitive_dirs() {
-        let (mut st, lim) = fixture("send-parent");
+        let (st, lim) = fixture("send-parent");
         // 把身份目录挪到 fixture 外面：这样「身份目录的上级」不是配置上级，
         // 只能靠双向判断挡住
         let outside = std::env::temp_dir().join(format!("tc-web-outside-{}", std::process::id()));
