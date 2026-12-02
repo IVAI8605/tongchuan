@@ -3,10 +3,10 @@
 > 面向使用者的变更记录。时间用 24 小时制、精确到分钟，同一版本只保留一条。
 > 早期开发历史与逐次验证台账保留在私有归档仓库，本文件只保留结论性内容。
 
-## 未发布 — 2026-12-02（1.8.0 之后巡检）
+## v1.8.1 — 2026-12-03
 
-> 只修 bug 与补门禁，不改协议、不加功能；版本号仍留在 1.8.0，等下次发版统一升。
-> 协议 `0.20` 不变，1.6.x / 1.7.x / 1.8.0 互不影响。
+> 1.8.0 之后的巡检版：只修 bug、补门禁、清旧告警，不加功能、不改协议。
+> 协议 `0.20` 不变，与 1.6.x / 1.7.x / 1.8.0 互通。本次未出包（产物仍为 v1.8.0）。
 
 ### 修复
 
@@ -35,6 +35,12 @@
   第二次构建必挂；原先靠手写的 `D:\_tc-build\android-init.gradle` 绕过，脚本本身没兜住。
   现在由 `scripts/android/local-build-dir.gradle` 注入（默认 `%TEMP%\tc-android-build`，可用
   `TC_ANDROID_BUILD_DIR` 覆盖），产物仍拷回 `android/app/build/outputs/apk/release/`。
+
+### 工程
+
+- **清掉桌面壳 3 条旧 clippy 告警**：`drop(State)`（`State` 只是借用包装、没有 `Drop`，那句既不释放锁
+  也不提前结束借用）、`if window.label()=="main"` 嵌套在 `match` 里（改成 match guard，行为不变）、
+  `w.eval(&format!(...))` 多余借用。现在 `cargo clippy --all-targets -D warnings` 在该 crate 上零告警。
 
 ### 验证
 

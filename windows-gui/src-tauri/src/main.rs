@@ -726,7 +726,8 @@ fn show_toast(app: &tauri::AppHandle, target: PathBuf, text: String) {
         text,
     });
     let gen = st.generation.fetch_add(1, Ordering::SeqCst) + 1;
-    drop(st);
+    // 注意：这里别写 drop(st)。State 只是个借用包装、没有 Drop 实现，drop 它既不释放锁
+    // 也不提前结束借用（clippy::drop_non_drop 会报）。锁在上一行作用域结束时就放掉了。
 
     let w = match app.get_webview_window("toast") {
         Some(w) => w,
@@ -1056,17 +1057,18 @@ fn main() {
                     api.prevent_close();
                     let _ = window.hide();
                 }
-                // v1.4.1：资源管理器拖进来的文件/文件夹交给页面排队
-                tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) => {
-                    if window.label() == "main" {
-                        let list: Vec<String> =
-                            paths.iter().map(|p| p.display().to_string()).collect();
-                        if let Ok(json) = serde_json::to_string(&list) {
-                            // eval 在 WebviewWindow 上；拿同一个窗口的 webview 句柄注入
-                            if let Some(w) = window.app_handle().get_webview_window("main") {
-                                let _ = w.eval(&format!("window.tcDrop&&window.tcDrop({json})"));
-                                let _ = w.set_focus();
-                            }
+                // v1.4.1：资源管理器拖进来的文件/文件夹交给页面排队。
+                // 只有主窗口接：提示窗/更新窗也收拖放的话，会往发送列表里塞重复项。
+                // 用 match guard 而不是里层 if，行为相同但不嵌套。
+                tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. })
+                    if window.label() == "main" =>
+                {
+                    let list: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
+                    if let Ok(json) = serde_json::to_string(&list) {
+                        // eval 在 WebviewWindow 上；拿同一个窗口的 webview 句柄注入
+                        if let Some(w) = window.app_handle().get_webview_window("main") {
+                            let _ = w.eval(format!("window.tcDrop&&window.tcDrop({json})"));
+                            let _ = w.set_focus();
                         }
                     }
                 }
