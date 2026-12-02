@@ -407,9 +407,16 @@ where
         &mut dyn FnMut(&[u8]) -> std::io::Result<()>,
     ) -> std::io::Result<(u16, u64)>,
 {
-    let _busy = DOWNLOAD_GUARD
-        .try_lock()
-        .map_err(|_| "已有更新包正在下载，请等它结束".to_string())?;
+    // try_lock 的 Err 有两种语义：WouldBlock = 真的在下载；Poisoned = 上一轮线程 panic 过。
+    // 以前一把 map_err 会把两者都报成「已在下载」，一次 panic 之后这辈子的下载都被拒，
+    // 只能重启进程。中毒锁里没有半截状态要保，直接取回内部值继续用。
+    let _busy = match DOWNLOAD_GUARD.try_lock() {
+        Ok(guard) => guard,
+        Err(std::sync::TryLockError::WouldBlock) => {
+            return Err("已有更新包正在下载，请等它结束".to_string())
+        }
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+    };
     let expected = asset.sha256.as_ref().ok_or_else(|| {
         "这个版本没有提供 SHA-256 校验值，出于安全不自动下载，请用备用下载链接手动安装".to_string()
     })?;
@@ -608,6 +615,12 @@ mod tests {
         assert!(!r.available);
     }
 
+    /// 下载用例共用进程级全局锁，测试默认并行会互相抢锁，这里统一串行。
+    fn download_tests_serial() -> std::sync::MutexGuard<'static, ()> {
+        static GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        GATE.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// 慢速假下载：睡一会儿再把内容喂给 sink，用来把并发窗口撑开。
     fn slow_fetch(
         body: Vec<u8>,
@@ -627,6 +640,7 @@ mod tests {
     fn concurrent_downloads_do_not_share_the_same_part_file() {
         // 回归：以前没有并发闸，两次下载会互相删/写同一个 `.part`，结果两边都失败。
         // 现在第二个必须立刻被挡下，且第一个仍能正常落盘。
+        let _serial = download_tests_serial();
         let dir = std::env::temp_dir().join(format!("tc-update-concurrent-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
@@ -654,6 +668,42 @@ mod tests {
         assert!(
             dir.join("tongchuan-test.apk").exists(),
             "第一个任务的成品应已落盘"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_panicked_download_does_not_wedge_later_downloads() {
+        // 回归：下载线程 panic 会把全局锁毒死。旧实现用 map_err 一把抓 try_lock 的 Err，
+        // 中毒也报「已在下载」，此后所有下载永久失败，只能重启进程。
+        let _serial = download_tests_serial();
+        let dir = std::env::temp_dir().join(format!("tc-update-poison-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let body = b"hello".to_vec();
+        let asset = Asset {
+            name: "tongchuan-test.apk".to_string(),
+            size: body.len() as u64,
+            sha256: Some(sha256_hex(&body)),
+            url: "https://example.com/test.apk".to_string(),
+        };
+
+        let (dir1, asset1) = (dir.clone(), asset.clone());
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            download_with(
+                &asset1,
+                &dir1,
+                |_, _| {},
+                |_url, _t, _sink| panic!("模拟下载过程中线程崩了"),
+            )
+        }));
+        assert!(panicked.is_err(), "用例前提：第一轮必须真的 panic");
+
+        let retry = download_with(&asset, &dir, |_, _| {}, slow_fetch(body));
+        assert!(
+            retry.is_ok(),
+            "锁中毒后下一次下载必须还能开始，不能永久拒绝: {:?}",
+            retry.err()
         );
         let _ = fs::remove_dir_all(&dir);
     }
