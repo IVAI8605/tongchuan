@@ -8,13 +8,13 @@
 
 ## 下载
 
-全部产物在 [Releases](https://github.com/IVAI8605/tongchuan/releases)，同一页有 `SHA256SUMS.txt` 可核对。下表列出当前可下载产物：**v1.8.0 先提供飞牛 fpk**；Android / Windows 安装包随后补传到同一 Release，暂可先用 v1.7.0 对应产物。
+全部产物在 [Releases](https://github.com/IVAI8605/tongchuan/releases)，同一页有 `SHA256SUMS.txt` 可核对。下表为 **v1.8.0 全平台产物**（每个都配同名 `.sha256` 可核对）。
 
 | 端 | 文件 | 说明 |
 | --- | --- | --- |
-| Windows | `tongchuan-1.7.0-windows-x64-setup.exe` | NSIS 安装包，装完含桌面端与 `bin\tc.exe`；**未做代码签名**，首次运行 SmartScreen 会拦，点「更多信息 → 仍要运行」；静默安装加 `/S` |
-| Windows（免安装） | `tongchuan-desktop-1.7.0.exe` | 单文件桌面端，需自备 `tc.exe` |
-| Android | `tongchuan-1.7.0-android.apk` | 只支持 arm64（armv7/x86 未出包）；正式签名（证书 CN=Tongchuan），同一签名才可覆盖升级；首次安装需在系统里允许「安装未知来源应用」 |
+| Windows | `tongchuan-1.8.0-windows-x64-setup.exe` | NSIS 安装包，装完含桌面端与 `bin\tc.exe`；**未做代码签名**，首次运行 SmartScreen 会拦，点「更多信息 → 仍要运行」；静默安装加 `/S` |
+| Windows（免安装） | `tongchuan-desktop-1.8.0.exe` | 单文件桌面端，需自备 `tc.exe` |
+| Android | `tongchuan-1.8.0-android.apk` | 只支持 arm64（armv7/x86 未出包）；正式签名（证书 CN=Tongchuan），同一签名才可覆盖升级；首次安装需在系统里允许「安装未知来源应用」 |
 | 飞牛 fnOS | `tongchuan-1.8.0-linux-x64.fpk` | 在 App Center「手动安装」上传；安装向导可选接收子目录与信任模式（默认安全模式，陌生设备需在管理页批准） |
 
 ## 特性
