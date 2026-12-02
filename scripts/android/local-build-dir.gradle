@@ -1,0 +1,14 @@
+// 把 Android 的 buildDir 挪到本地盘。
+//
+// 为什么需要：项目放在 SMB 网盘（T: 盘 → NAS）上时，Gradle/Kotlin 删除构建输出目录会失败
+// （"Unable to delete directory ... The handle is invalid"），表现为第二次构建必挂、
+// 甚至从干净目录开跑也会在半路炸掉。这不是代码问题，是 SMB 的句柄语义，只能把中间产物放本地。
+//
+// 用法：gradle -I scripts/android/local-build-dir.gradle -PtcBuildRoot=D:/xxx/android-build <task>
+// 不传 tcBuildRoot 就完全不介入，保持默认布局（给真·本地盘仓库用）。
+gradle.projectsLoaded { g ->
+    def root = g.rootProject.findProperty('tcBuildRoot')
+    if (root) {
+        g.rootProject.allprojects { p -> p.buildDir = new File(root, p.name) }
+    }
+}

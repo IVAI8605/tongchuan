@@ -75,12 +75,35 @@ check_single_address_only() {
   ' "$1"
 }
 
+# ---- E 类：`try_lock()` 的 Err 被一把 map_err 当「忙」----
+# try_lock 有两种 Err：WouldBlock（真有人在下载）和 Poisoned（上一个持锁线程 panic 过）。
+# 用 `.map_err(|_| "正在下载")` 一把抓，等于一次 panic 之后永久拒绝服务，只能重启进程。
+# 正解：match 出 TryLockError::WouldBlock，Poisoned 用 into_inner() 接着干。
+# 只看 try_lock 后 4 行内有没有 map_err，窗口里有 Poison 就不算（说明区分了）。
+check_lock_poison_as_busy() {
+  awk '
+  /try_lock[[:space:]]*\(/ {
+    start = NR; buf = $0; left = 4; next
+  }
+  start {
+    buf = buf "\n" $0; left--
+    if (buf ~ /map_err/) {
+      if (buf !~ /Poison/)
+        printf "%s:%d: try_lock 用 map_err 吞掉 Err（锁中毒会被当成忙，永久拒绝服务）\n", FILENAME, start
+      start = 0; next
+    }
+    if (left <= 0) start = 0
+  }
+  ' "$1"
+}
+
 scan_repo() {
   local hits=""
   while IFS= read -r f; do
     hits+=$(check_win_readonly_handle "$f")
     hits+=$(check_toml_escaped_path "$f")
     hits+=$(check_single_address_only "$f")
+    hits+=$(check_lock_poison_as_busy "$f")
   done < <(git ls-files '*.rs')
   # .ps1 里也会拼 TOML（verify.ps1 的 daemon 配置），双引号路径同样会踩转义坑
   while IFS= read -r f; do
@@ -132,6 +155,35 @@ fn c(host: &str) -> std::io::Result<()> {
     Ok(())
 }
 EOF
+  # E 反例：一把 map_err 把 Poisoned 也当「忙」
+  cat > "$tmp/bad_e.rs" <<'EOF'
+fn e(m: &std::sync::Mutex<()>) -> Result<(), String> {
+    let _g = m
+        .try_lock()
+        .map_err(|_| "已有任务在跑".to_string())?;
+    Ok(())
+}
+EOF
+  # E 正例 1：区分 WouldBlock / Poisoned
+  cat > "$tmp/good_e1.rs" <<'EOF'
+fn e(m: &std::sync::Mutex<()>) -> Result<(), String> {
+    let _g = match m.try_lock() {
+        Ok(g) => g,
+        Err(std::sync::TryLockError::WouldBlock) => return Err("已有任务在跑".to_string()),
+        Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
+    };
+    Ok(())
+}
+EOF
+  # E 正例 2：文件锁 try_lock，语义不同，不该误报
+  cat > "$tmp/good_e2.rs" <<'EOF'
+fn e(f: &std::fs::File) -> bool {
+    match f.try_lock() {
+        Ok(()) => true,
+        Err(_) => false,
+    }
+}
+EOF
 
   local out rc=0
   out=$(check_win_readonly_handle "$tmp/bad_a.rs"); [ -n "$out" ] || { echo "SELFTEST FAIL A(bad) 未命中"; rc=1; }
@@ -140,6 +192,9 @@ EOF
   out=$(check_toml_escaped_path "$tmp/good_b.rs"); [ -z "$out" ] || { echo "SELFTEST FAIL B(good) 误报"; rc=1; }
   out=$(check_single_address_only "$tmp/bad_c.rs"); [ -n "$out" ] || { echo "SELFTEST FAIL C(bad) 未命中"; rc=1; }
   out=$(check_single_address_only "$tmp/good_c.rs"); [ -z "$out" ] || { echo "SELFTEST FAIL C(good) 误报"; rc=1; }
+  out=$(check_lock_poison_as_busy "$tmp/bad_e.rs"); [ -n "$out" ] || { echo "SELFTEST FAIL E(bad) 未命中"; rc=1; }
+  out=$(check_lock_poison_as_busy "$tmp/good_e1.rs"); [ -z "$out" ] || { echo "SELFTEST FAIL E(good1) 误报"; rc=1; }
+  out=$(check_lock_poison_as_busy "$tmp/good_e2.rs"); [ -z "$out" ] || { echo "SELFTEST FAIL E(good2) 误报"; rc=1; }
   [ "$rc" -eq 0 ] && echo "SELFTEST PASS"
   return "$rc"
 }

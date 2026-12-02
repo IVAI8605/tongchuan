@@ -77,12 +77,13 @@ else
 fi
 
 echo "== 4d/7 回归类型静态检查 =="
-# 三类「Linux 上跑测试挡不住」的写法：只读句柄做写权限调用（Windows 语义）、
-# 测试数据里 TOML 双引号包 Windows 路径、域名解析只取第一条地址。
+# 四类「Linux 上跑测试挡不住」的写法：只读句柄做写权限调用（Windows 语义）、
+# 测试数据里 TOML 双引号包 Windows 路径、域名解析只取第一条地址、
+# try_lock 的 Err 一把 map_err（把锁中毒当「忙」，永久拒绝服务）。
 # 脚本自带 --self-test，先证明检测能报反例、不误报正例，再扫仓库。
 if bash scripts/check-regression-types.sh >/tmp/tc_reg.$$ 2>&1; then
   if bash scripts/check-regression-types.sh --self-test >/tmp/tc_reg_self.$$ 2>&1; then
-    ok "三类静态回归检查（含自测）"
+    ok "四类静态回归检查（含自测）"
   else
     bad "静态回归检查自测失败"; sed -n '1,20p' /tmp/tc_reg_self.$$
   fi
@@ -90,6 +91,24 @@ else
   bad "静态回归检查命中"; sed -n '1,30p' /tmp/tc_reg.$$
 fi
 rm -f /tmp/tc_reg.$$ /tmp/tc_reg_self.$$
+
+echo "== 4e/7 安卓构建必须带 JVM 单测 =="
+# 2026-12-02：Updater/DeviceName/TcController/OpsLog 四组单测早就写在 app/src/test，
+# 但 build-apk.ps1 只跑 assembleRelease，从来没有执行过——等于没有门禁。
+# 这里静态确认构建脚本仍然把 testDebugUnitTest 排进同一次 Gradle 调用。
+apk_script=scripts/android/build-apk.ps1
+if [ -f "$apk_script" ]; then
+  missing=""
+  grep -q 'testDebugUnitTest' "$apk_script" || missing="$missing testDebugUnitTest"
+  grep -q 'local-build-dir.gradle' "$apk_script" || missing="$missing local-build-dir.gradle"
+  if [ -n "$missing" ]; then
+    bad "build-apk.ps1 缺少：$missing"
+  else
+    ok "安卓构建带 JVM 单测 + 本地 buildDir"
+  fi
+else
+  echo "SKIP  安卓构建脚本不存在"
+fi
 
 echo "== 5/7 明文密钥 / 私钥不进库 =="
 # 2026-12-01：原实现只 grep 文本 PEM，漏掉了 DER 形式的 identity.key（二进制里没有

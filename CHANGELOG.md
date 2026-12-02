@@ -3,6 +3,45 @@
 > 面向使用者的变更记录。时间用 24 小时制、精确到分钟，同一版本只保留一条。
 > 早期开发历史与逐次验证台账保留在私有归档仓库，本文件只保留结论性内容。
 
+## 未发布 — 2026-12-02（1.8.0 之后巡检）
+
+> 只修 bug 与补门禁，不改协议、不加功能；版本号仍留在 1.8.0，等下次发版统一升。
+> 协议 `0.20` 不变，1.6.x / 1.7.x / 1.8.0 互不影响。
+
+### 修复
+
+- **一次下载失败会让软件内更新永久不可用**：核心的下载闸用 `try_lock().map_err(...)` 一把抓，
+  把「锁中毒（上一个下载线程 panic 过）」当成「已有下载在进行」，此后再点更新永远报忙，只能重启进程。
+  改为区分 `WouldBlock` 与 `Poisoned`，中毒时取回内部值继续下载；新增「先 panic 再下载必须成功」回归用例。
+- **取消下载后界面显示「下载失败」**：桌面壳取消是 `taskkill` 掉子进程，子进程非 0 退出又被当成失败上报，
+  把刚显示的「已取消下载」覆盖成红色报错，并把「立即更新」重新亮出来。现在取消先立标记再杀进程，
+  收尾发 `update-cancelled`，界面统一显示「已取消下载。」；取消中滞后的进度不再覆盖提示。
+- **连点「立即更新」会起两个下载、把安装包写坏**：进程号原先在 spawn 之后才写入，「正在下载」占位存在空窗期，
+  第二次点击会再起一个 `tc.exe` 截断同一个 `.part`（核心的下载锁只在单进程内有效）。改为进门就同步占位，
+  第二次点击直接返回「更新包正在下载」；下载线程 panic 也会释放占位，不会把按钮永久锁死。
+- **安装包路径校验过弱**：`update_install` 原先只校验文件名后缀 `*setup.exe`，任意目录下的同名程序都会被静默安装执行。
+  现在要求安装包必须位于 `%APPDATA%\com.tongchuan.desktop\updates\` 内（双方 canonicalize 后比对父目录），
+  目录外一律拒绝，并加了「目录内放行 / 同级目录、同名兄弟目录、嵌套子目录、不存在文件全部拒绝」的用例。
+
+### 门禁
+
+- **回归类型静态检查新增 E 类**：`try_lock` 后 4 行内出现 `map_err` 且没区分 `Poisoned` 即报错；
+  自带反例/正例自测（含「文件锁 try_lock 不该误报」）。
+- **CI 补跑本地那套静态闸**：`check-regression-types.sh`、`check-private-keys.sh` 都进 `invariants` job
+  （先 `--self-test` 再扫），另加一条静态检查，确认安卓构建脚本仍带 JVM 单测。
+- **安卓构建脚本真正执行 JVM 单测**：`build-apk.ps1` 由只跑 `assembleRelease` 改为先 `testDebugUnitTest`
+  再打包（17 项用例：Updater 5 / DeviceName 2 / TcController 8 / OpsLog 2），单测红就不出包。
+- **安卓构建目录挪到本地盘**：项目在 SMB 网盘上时 Gradle 删除 build 输出会报 `The handle is invalid`，
+  第二次构建必挂；原先靠手写的 `D:\_tc-build\android-init.gradle` 绕过，脚本本身没兜住。
+  现在由 `scripts/android/local-build-dir.gradle` 注入（默认 `%TEMP%\tc-android-build`，可用
+  `TC_ANDROID_BUILD_DIR` 覆盖），产物仍拷回 `android/app/build/outputs/apk/release/`。
+
+### 验证
+
+- `bash scripts/gate.sh` GATE PASS（11 组 Rust 测试 + 四类静态回归检查含自测 + 安卓构建脚本检查）。
+- 桌面壳 `cargo test` 3/3 通过（含新增路径校验用例）；安卓 `testDebugUnitTest` 17/17 通过，
+  `assembleRelease` 在本地产出 APK 成功。
+
 ## v1.8.0 — 2026-12-01
 
 > 已选列表支持长按菜单（安卓 + 管理页）；安卓默认设备名改显示商品名，不再露出 `DUB-AL00` 这类代号。

@@ -75,7 +75,17 @@ if (-not $gradleBat) {
 }
 
 # 默认离线：所有依赖都已在本机 Gradle 缓存里，走网络只会变慢甚至卡住
-$gradleArgs = @("assembleRelease")
+# 顺序有意义：先跑 JVM 单测，再打包。UpdaterTest（版本比较、预发布、校验和）、
+# DeviceNameTest（代号表兜底）、TcControllerTest、OpsLogTest 早就写好了，但旧脚本只跑
+# assembleRelease，等于从来没执行过。Gradle 默认遇错即停，单测红就不会产出 APK。
+#
+# 构建目录必须挪到本地盘：项目在 SMB 网盘上时，Gradle/Kotlin 删除 build 输出会报
+# "Unable to delete directory ... The handle is invalid"，第二次构建必挂。
+# 2026-11-27~28 的出包是靠手写 D:\_tc-build\android-init.gradle 绕过的，脚本本身没兜住，
+# 换台机器/换个人就复现成「一键出包脚本跑不出包」。现在由 -I 注入，默认落 %TEMP%。
+$buildRoot = if ($env:TC_ANDROID_BUILD_DIR) { $env:TC_ANDROID_BUILD_DIR } else { Join-Path $env:TEMP 'tc-android-build' }
+$initScript = Join-Path $here 'local-build-dir.gradle'
+$gradleArgs = @("-I", $initScript, "-PtcBuildRoot=$buildRoot", "testDebugUnitTest", "assembleRelease")
 if (-not $Online) { $gradleArgs += "--offline" }
 $gradleArgs += "--console=plain"
 
@@ -84,13 +94,19 @@ Push-Location (Join-Path $projectRoot "android")
 $code = $LASTEXITCODE
 Pop-Location
 if ($code -ne 0) {
-    Write-Host "FAIL: Gradle 打包失败（exit $code）" -ForegroundColor Red
+    Write-Host "FAIL: Gradle 失败（exit $code）。若红在 testDebugUnitTest，先修用例再出包" -ForegroundColor Red
     exit $code
 }
 
+# 产物在本地 build 目录里，按约定拷回项目路径，后续文档/归档仍按老位置找
+$apkSrc = Join-Path $buildRoot "app\outputs\apk\release\app-release.apk"
 $apk = Join-Path $projectRoot "android\app\build\outputs\apk\release\app-release.apk"
-if (-not (Test-Path $apk)) {
-    Write-Host "FAIL: 构建成功但没找到 APK" -ForegroundColor Red
+if (Test-Path -LiteralPath $apkSrc) {
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $apk) | Out-Null
+    Copy-Item -LiteralPath $apkSrc -Destination $apk -Force
+}
+if (-not (Test-Path -LiteralPath $apk)) {
+    Write-Host "FAIL: 构建成功但没找到 APK（期望 $apkSrc）" -ForegroundColor Red
     exit 1
 }
 

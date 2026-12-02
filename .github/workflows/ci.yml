@@ -57,3 +57,18 @@ jobs:
           if git grep -nE 'BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY' -- ':!*.md'; then
             echo "::error::发现私钥"; exit 1
           fi
+      # 2026-12-02：下面这几项以前只在本地 gate.sh 里跑，CI 完全没接，等于「本地自觉」。
+      - name: 回归类型静态检查（先自测再扫仓库）
+        run: |
+          bash scripts/check-regression-types.sh --self-test
+          bash scripts/check-regression-types.sh
+      - name: 私钥扫描 PEM + DER（先自测再扫索引）
+        run: |
+          bash scripts/check-private-keys.sh --self-test
+          bash scripts/check-private-keys.sh
+      - name: 安卓构建必须跑 JVM 单测
+        run: |
+          grep -q 'testDebugUnitTest' scripts/android/build-apk.ps1 \
+            || { echo "::error::build-apk.ps1 不再执行 testDebugUnitTest，安卓单测会变成没人跑的摆设"; exit 1; }
+          grep -q 'local-build-dir.gradle' scripts/android/build-apk.ps1 \
+            || { echo "::error::build-apk.ps1 丢了本地 buildDir 注入，SMB 上会构建失败"; exit 1; }
