@@ -8,10 +8,12 @@
   --font:system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif}
 html,body{margin:0;height:100%;background:transparent;font:14px/1.5 var(--font);color:var(--ink);overflow:hidden}
 #card{box-sizing:border-box;height:100%;background:var(--surface);border:1px solid var(--line);border-left:4px solid var(--accent);
-  border-radius:10px;padding:12px 14px;display:flex;flex-direction:column;justify-content:center;gap:2px;cursor:pointer}
+  border-radius:10px;padding:12px 14px;display:flex;flex-direction:column;justify-content:center;gap:2px;cursor:default}
+#card.clickable{cursor:pointer}
 #title{font-size:13px;color:var(--accent);font-weight:600;letter-spacing:.02em}
 #text{font-size:15px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #hint{font-size:12px;color:var(--muted)}
+#hint:empty{display:none}
 #card:hover{background:#fbfaf8}
 </style>
 </head>
@@ -23,16 +25,24 @@ html,body{margin:0;height:100%;background:transparent;font:14px/1.5 var(--font);
 </div>
 <script>
 var inv = (window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke) || null;
+var card = document.getElementById('card');
+// 「收到文件」才带「点开落点」这个动作；发送回执点开接收目录没有意义，只当个结果提示
+var canOpen = true;
 function tcToastUpdate(){
   if(!inv) return;
   inv('toast_info').then(function(i){
     if(!i) return;
-    document.getElementById('text').textContent = (i.text && i.text.length) ? i.text : '已收到文件';
+    var title = (i.title && i.title.length) ? i.title : '收到文件';
+    document.getElementById('title').textContent = title;
+    document.getElementById('text').textContent = (i.text && i.text.length) ? i.text : '—';
+    canOpen = title === '收到文件';
+    document.getElementById('hint').textContent = canOpen ? '点击打开落点文件夹' : '';
+    card.classList.toggle('clickable', canOpen);
   }).catch(function(){});
 }
 window.tcToastUpdate = tcToastUpdate;
-document.getElementById('card').addEventListener('click', function(){
-  if(inv) inv('open_toast').catch(function(){});
+card.addEventListener('click', function(){
+  if(canOpen && inv) inv('open_toast').catch(function(){});
 });
 tcToastUpdate();
 </script>

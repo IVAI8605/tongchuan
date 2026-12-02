@@ -443,7 +443,12 @@ fn run_send_to(addr: &str, fp: &str, paths: &[String]) -> i32 {
         cmd.arg("--dir").arg(p);
     }
     match cmd.output() {
-        Ok(o) if o.status.success() => 0,
+        Ok(o) if o.status.success() => {
+            // 成功也要给回执：以前是静默退出，用户完全不知道发没发出去。
+            // 本进程发完即退，弹不了能活 5 秒的窗，交给常驻壳去弹（见 watch_send_toast）。
+            queue_send_toast(&parse_send_summary(&String::from_utf8_lossy(&o.stdout)));
+            0
+        }
         Ok(o) => {
             let mut msg = String::from_utf8_lossy(&o.stderr).trim().to_string();
             if msg.is_empty() {
@@ -462,17 +467,85 @@ fn run_send_to(addr: &str, fp: &str, paths: &[String]) -> i32 {
     }
 }
 
-/// 把 tc.exe 的英文错误翻成用户能照做的话；认不出来的原样透出，别丢掉诊断信息。
+/// 从 `tc send` 的输出里抠出「发了几个、多大」，拼成一句给人看的话。
+/// 认不出就退回一句通用的，绝不因为格式变动就什么都不显示。
+fn parse_send_summary(stdout: &str) -> String {
+    for line in stdout.lines() {
+        let line = line.trim();
+        if !line.starts_with("SEND ") {
+            continue;
+        }
+        let mut files = None;
+        let mut bytes = None;
+        for kv in line.split_whitespace() {
+            if let Some((k, v)) = kv.split_once('=') {
+                match k {
+                    "files" => files = v.parse::<u64>().ok(),
+                    "bytes" => bytes = v.parse::<u64>().ok(),
+                    _ => {}
+                }
+            }
+        }
+        if let Some(n) = files {
+            return match bytes {
+                Some(b) => format!("已发送 {n} 个文件 · {}", human_bytes(b)),
+                None => format!("已发送 {n} 个文件"),
+            };
+        }
+    }
+    "发送完成".to_string()
+}
+
+/// 给常驻壳留一条「要弹发送回执」的记录。
+/// 先写临时文件再改名：壳的轮询线程随时可能来读，直接覆盖会读到半截 JSON。
+fn queue_send_toast(text: &str) {
+    let dir = data_dir();
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let seq = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let body = serde_json::json!({ "seq": seq, "text": text }).to_string();
+    let tmp = dir.join("send-toast.json.tmp");
+    if std::fs::write(&tmp, body).is_ok() {
+        let _ = std::fs::rename(&tmp, dir.join("send-toast.json"));
+    }
+}
+
+/// 把 tc.exe 的错误翻成用户能照做的话；认不出来的原样透出，别丢掉诊断信息。
+///
+/// 中文 Windows 的 WinSock 错误是本地化文案（`由于目标计算机积极拒绝，无法连接。(os error 10061)`），
+/// 只匹配英文 `connection refused` 会漏掉，用户看到的就是一串系统原文。所以中英两套关键词都认，
+/// 另外补 `os error 1006x` 这类与语言无关的码兜底。
 fn friendly_send_error(raw: &str) -> String {
     let low = raw.to_ascii_lowercase();
+    // 中文不受 to_ascii_lowercase 影响，直接 contains 原文即可
+    let refused = low.contains("connection refused")
+        || low.contains("actively refused")
+        || raw.contains("积极拒绝")
+        || low.contains("os error 10061");
+    let timed_out = low.contains("timed out")
+        || low.contains("timeout")
+        || raw.contains("没有正确答复")
+        || low.contains("os error 10060")
+        || low.contains("os error 10065");
+    let reset = low.contains("connection reset")
+        || low.contains("os error 10054")
+        || raw.contains("强制关闭了一个现有的连接");
     let hint = if low.contains("untrusted") {
         "对方还没信任这台电脑。到对方的管理页把本机批准为信任设备，或让对方把「信任模式」改成 open 后再试。"
     } else if low.contains("64 hex") || low.contains("fingerprint must") {
         "设备信息过期了（对方可能换了端口）。右键托盘图标选「刷新右键菜单」，然后重新发送。"
-    } else if low.contains("failed to fill whole buffer") || low.contains("没有应答") {
+    } else if low.contains("failed to fill whole buffer") || raw.contains("没有应答") {
         "对方没有应答：设备可能已离线，或者对方只接受加密连接（先 tc discover 确认指纹）。"
-    } else if low.contains("connection refused") || low.contains("actively refused") {
+    } else if refused {
         "连不上对方：设备离线，或端口变了。刷新右键菜单后再试。"
+    } else if timed_out {
+        "对方没有应答：设备可能已离线或不在同一网段。刷新右键菜单后再试。"
+    } else if reset {
+        "连接被对方中断：对方可能刚退出或被防火墙拦截，稍后重试一次。"
     } else if low.contains("no such file") || low.contains("not found") {
         "选中的文件/文件夹找不到了，可能已被移动或删除。"
     } else {
@@ -504,6 +577,7 @@ struct ToastState {
 #[derive(Clone)]
 struct ToastInfo {
     path: String,
+    title: String,
     text: String,
 }
 
@@ -719,10 +793,15 @@ fn place_toast(app: &tauri::AppHandle, w: &tauri::WebviewWindow) {
     }
 }
 
-fn show_toast(app: &tauri::AppHandle, target: PathBuf, text: String) {
+/// 弹出右下角提示。
+/// `title` 决定卡片顶部那行小字（收到 / 已发送）；`secs` 是停留秒数——接收提示 10 秒（用户来得及点开落点），
+/// 发送回执 5 秒（发完就知道结果了，不需要点）。
+/// 同一时刻只留一张卡：新提示进来就把代号推进，旧计时器读到代号变了就自己作废。
+fn show_toast(app: &tauri::AppHandle, target: PathBuf, title: &str, text: String, secs: u64) {
     let st = app.state::<ToastState>();
     *st.info.lock().unwrap() = Some(ToastInfo {
         path: target.display().to_string(),
+        title: title.to_string(),
         text,
     });
     let gen = st.generation.fetch_add(1, Ordering::SeqCst) + 1;
@@ -738,15 +817,52 @@ fn show_toast(app: &tauri::AppHandle, target: PathBuf, text: String) {
     // 不抢焦点：用户可能正在别的窗口里打字；提示只在用户主动点它时才有动作
     let _ = w.eval("window.tcToastUpdate&&window.tcToastUpdate()");
 
-    // 10 秒后自动收起（5 秒用户来不及点）；期间又来一个文件就把代号推进，旧计时器自动作废
+    // 到点自动收起；期间又来一条就把代号推进，旧计时器自动作废
     let app2 = app.clone();
     std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(10));
+        std::thread::sleep(Duration::from_secs(secs));
         let st = app2.state::<ToastState>();
         if st.generation.load(Ordering::SeqCst) == gen {
             if let Some(w) = app2.get_webview_window("toast") {
                 let _ = w.hide();
             }
+        }
+    });
+}
+
+/// 盯住 `--send-to` 留下的回执文件：右键发送是独立短命进程，弹窗必须在常驻壳里做，
+/// 否则那个进程一退出，窗口跟着没了（用户只会看到一闪）。
+/// 用文件而不是 IPC 的理由：右键进程根本没跑 Tauri，拿不到 IPC 通道；文件两边都能碰。
+fn watch_send_toast(app: tauri::AppHandle, path: PathBuf) {
+    std::thread::spawn(move || {
+        // 记住已经处理过的 seq：壳重启后不该把上一次的旧回执再弹一遍
+        let mut last = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .and_then(|v| v.get("seq").and_then(|x| x.as_u64()))
+            .unwrap_or(0);
+        loop {
+            std::thread::sleep(Duration::from_millis(600));
+            let text = match std::fs::read_to_string(&path) {
+                Ok(t) => t,
+                Err(_) => continue,
+            };
+            let v: serde_json::Value = match serde_json::from_str(&text) {
+                Ok(v) => v,
+                Err(_) => continue, // 正写到一半，下一轮再读
+            };
+            let seq = v.get("seq").and_then(|x| x.as_u64()).unwrap_or(0);
+            if seq <= last {
+                continue;
+            }
+            last = seq;
+            let msg = v
+                .get("text")
+                .and_then(|x| x.as_str())
+                .unwrap_or("发送完成")
+                .to_string();
+            let dest = app.state::<ToastState>().dest.clone();
+            show_toast(&app, dest, "已发送", msg, 5);
         }
     });
 }
@@ -816,7 +932,7 @@ fn watch_received(app: tauri::AppHandle, history: PathBuf) {
                 if !peer.is_empty() {
                     text.push_str(&format!(" · 来自 {peer}"));
                 }
-                show_toast(&app, target, text);
+                show_toast(&app, target, "收到文件", text, 10);
             }
         }
     });
@@ -868,8 +984,8 @@ fn safe_rel_under(dest: &Path, rel: &str) -> Option<PathBuf> {
 #[tauri::command]
 fn toast_info(state: tauri::State<ToastState>) -> serde_json::Value {
     match state.info.lock().unwrap().clone() {
-        Some(i) => serde_json::json!({ "path": i.path, "text": i.text }),
-        None => serde_json::json!({ "path": "", "text": "" }),
+        Some(i) => serde_json::json!({ "path": i.path, "title": i.title, "text": i.text }),
+        None => serde_json::json!({ "path": "", "title": "", "text": "" }),
     }
 }
 
@@ -986,6 +1102,8 @@ fn main() {
                 .build();
 
             watch_received(handle.clone(), data.join("logs").join("history.jsonl"));
+            // 右键发送的回执：发送进程发完就退，弹窗由这里负责
+            watch_send_toast(handle.clone(), data.join("send-toast.json"));
 
             // 右键菜单交给后台线程：discover 要等 2 秒，别拖慢开窗
             std::thread::spawn(install_shell_menu);
@@ -1080,3 +1198,42 @@ fn main() {
 }
 
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn friendly_error_chinese_refused() {
+        // 中文 Windows 的 WSAECONNREFUSED 原文（用户实际看到的那句）
+        let raw = "ERROR: 由于目标计算机积极拒绝，无法连接。 (os error 10061)";
+        assert!(friendly_send_error(raw).starts_with("连不上对方"), "{}", friendly_send_error(raw));
+    }
+
+    #[test]
+    fn friendly_error_english_refused() {
+        assert!(friendly_send_error("connection refused").starts_with("连不上对方"));
+    }
+
+    #[test]
+    fn friendly_error_chinese_timeout() {
+        let raw = "由于连接方在一段时间后没有正确答复或连接的主机没有反应，连接尝试失败。 (os error 10060)";
+        assert!(friendly_send_error(raw).starts_with("对方没有应答"), "{}", friendly_send_error(raw));
+    }
+
+    #[test]
+    fn friendly_error_unknown_passthrough() {
+        // 认不出的错误必须原样透出，不能吞掉诊断信息
+        assert_eq!(friendly_send_error("some weird error"), "some weird error");
+    }
+
+    #[test]
+    fn parse_summary_ok() {
+        let out = "SEND txn=abc files=3 bytes=1048576 blocks=2 packs=1 streams=1 skipped=0 墙钟=5ms 均速=1.0MB/s 扫描=1ms 数据=2ms 等裁决=1ms dest=已选文件 verdict=OK";
+        assert_eq!(parse_send_summary(out), "已发送 3 个文件 · 1.0 MB");
+    }
+
+    #[test]
+    fn parse_summary_fallback() {
+        assert_eq!(parse_send_summary("garbage output"), "发送完成");
+    }
+}
