@@ -295,6 +295,9 @@ def build():
     digest = hashlib.sha256(open(out_path, "rb").read()).hexdigest()
     with open(out_path + ".sha256", "w") as f:
         f.write(digest + "  " + os.path.basename(out_path) + "\n")
+    # 先按未签名件自检结构（manifest 必须 LF、入口 ID ≤32、ui/config 键对齐）。
+    # 这一步在签名之前跑，能把「签了但包本身不合规」的问题提前暴露。
+    _verify_fpk(out_path, allow_unsigned=True)
     print("built:", out_path)
     print("size: %.1f MB" % (os.path.getsize(out_path) / 1048576.0))
     print("sha256:", digest)
@@ -302,8 +305,86 @@ def build():
     return out_path
 
 
+def _verify_fpk(path, allow_unsigned):
+    """调用共享自检器 fpk-verify 做结构 + 校验和自检。
+
+    - 未签名件（build() 刚产出的原始包）用 allow_unsigned 只查结构（manifest 行尾、入口 ID）；
+    - 签名件用全量检查（checksums.json 逐文件 SHA-256 + 证书 DER 指纹）。
+    找不到 fpk-verify 时只 WARN 跳过，公开克隆下不阻塞构建。
+    """
+    v = shutil.which("fpk-verify") or os.path.normpath(
+        os.path.join(ROOT, "..", "..", "_tool", "bin", "fpk-verify"))
+    if not os.path.exists(v):
+        print("WARN: 未找到 fpk-verify，跳过结构/校验和自检")
+        return
+    args = [v, path] + (["--allow-unsigned"] if allow_unsigned else [])
+    r = subprocess.run(args, capture_output=True, text=True)
+    if r.stdout.strip():
+        print(r.stdout.rstrip())
+    if r.returncode != 0:
+        raise SystemExit("fpk 自检不通过（fpk-verify exit %d）：\n%s"
+                         % (r.returncode, r.stderr.rstrip()))
+    if r.stderr.strip():
+        print(r.stderr.rstrip(), file=sys.stderr)
+
+
+def _fnpack_cert_ready(fnpack):
+    try:
+        r = subprocess.run([fnpack, "cert", "status"], capture_output=True, text=True, timeout=15)
+    except Exception:
+        return False
+    return "is ready" in (r.stdout + r.stderr)
+
+
+def sign_fpk(out_path):
+    """有 fnpack 且已导入开发者证书时，对 out_path 补签（原地替换为签名包）。
+
+    加固策略：
+      - 没装 fnpack / 没导入证书  -> 打印 WARN，保留未签名包（本地迭代可继续，不中断）；
+      - 工具和证书都在、但签坏  -> 直接抛错中止，绝不静默产出未签名包当正式包；
+      - 环境变量 TC_NOSIGN=1    -> 强制跳过签名（纯本地调试）。
+    返回是否已签名。
+    """
+    if os.environ.get("TC_NOSIGN"):
+        print("skip signing: TC_NOSIGN=1（本地调试，产出未签名包）")
+        return False
+    fnpack = shutil.which("fnpack")
+    if not fnpack:
+        print("WARN: 未找到 fnpack，产出未签名包（上架需签名，见 developer.fnnas.com）")
+        return False
+    if not _fnpack_cert_ready(fnpack):
+        print("WARN: fnpack 未导入开发者证书，产出未签名包（上架前请 fnpack cert import）")
+        return False
+    signer = shutil.which("fnpack-sign") or os.path.normpath(
+        os.path.join(ROOT, "..", "..", "_tool", "bin", "fnpack-sign"))
+    if not os.path.exists(signer):
+        print("WARN: 未找到 fnpack-sign 签名器（%s），产出未签名包" % signer)
+        return False
+
+    tmp = out_path + ".signed.tmp"
+    r = subprocess.run([signer, out_path, tmp], capture_output=True, text=True)
+    if r.returncode != 0 or not os.path.exists(tmp):
+        raise SystemExit("签名失败(exit %d)：\n%s\n%s" % (r.returncode, r.stdout, r.stderr))
+    chk = subprocess.run(["tar", "tzf", tmp], capture_output=True, text=True)
+    if "META-INF/signature.json" not in chk.stdout:
+        raise SystemExit("签名产物缺 META-INF/signature.json：%s" % tmp)
+    # 未签名件可再生，直接替换为正品；再刷新 .sha256 指向签名包
+    os.replace(tmp, out_path)
+    if os.path.exists(tmp + ".sha256"):
+        os.remove(tmp + ".sha256")
+    digest = hashlib.sha256(open(out_path, "rb").read()).hexdigest()
+    with open(out_path + ".sha256", "w") as f:
+        f.write(digest + "  " + os.path.basename(out_path) + "\n")
+    # 签完再全量自检：checksums 逐文件对齐 + 证书指纹一致，签坏必须中止。
+    _verify_fpk(out_path, allow_unsigned=False)
+    print("signed:", out_path)
+    print("sha256(signed):", digest)
+    return True
+
+
 if __name__ == "__main__":
-    build()
+    _p = build()
+    sign_fpk(_p)
 
 
 

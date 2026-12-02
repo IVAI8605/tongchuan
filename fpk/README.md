@@ -18,6 +18,15 @@ python3 fpk/build-fpk.py
 
 产物：`dist/tongchuan-<版本>-linux-x64.fpk` 与同名 `.sha256`。
 
+## 签名（开发者证书）
+
+开发者证书导入 `fnpack`（`fnpack cert import -key ./developer.key -crt ./developer.crt`）后，上面的 `python3 fpk/build-fpk.py` 会自动把产物替换为**签名包**（包内多出 `META-INF/{checksums.json,developer.crt,signature.json}`），并刷新同名 `.sha256`。
+
+- 没证书 / 没 fnpack：打 WARN 出未签名包（本地调试用），构建不中断。
+- 有证书但签名失败：报错中止，不会产出「看似正式实则未签名」的包。
+- 纯本地调试想跳过签名：`TC_NOSIGN=1 python3 fpk/build-fpk.py`。
+- 签名只解决「上架 / 信任」；本机命令行安装签名包仍会打印 `Accepting package signature risk for local application`，且仍需先卸载再装（2026-12-02 实测，签名不改变本机通道行为）。
+
 ## 安装 / 上架
 
 - **手动安装（网页）**：飞牛「应用中心 → 手动安装」上传 fpk；无签名的第三方 fpk 需在网页版 App Center 勾选「签名风险」确认后才能装（手机端 App 点确认会失败）。

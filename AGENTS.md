@@ -67,3 +67,11 @@ export CARGO_TARGET_DIR=$DEV_CACHE/cargo-verify-target   # 或 cargo-android-tar
 - 命令：`CARGO_TARGET_DIR=<构建目录>/target ~/.cargo/bin/cargo build --release -p tongchuan`。非交互式 ssh 不加载登录 PATH，必须写 `~/.cargo/bin/cargo` 完整路径。
 - `Cargo.toml` 的 `[profile.release] strip = true` 与 `.cargo/config.toml` 里的 `--remap-path-prefix` 必须成对保留：只 strip 不重映射，panic 里的源码绝对路径仍留在 `.rodata`。实际配置文件不入库，模板见 `.cargo/config.example.toml`。
 - Windows zip / setup / APK / Linux 四个包尽量来自同一次同源构建，避免同版本出现两套不同产物。
+- **fpk 签名（2026-12-02 加固）**：`fpk/build-fpk.py` 出包后会自动补签名（调共享签名器 `AI/_tool/bin/fnpack-sign`，本质是让 `fnpack build` 用已导入的开发者证书重新打包签名）：
+  - 已 `fnpack cert import` 证书且 `fnpack` 在 PATH → 自动把 `dist/tongchuan-<版本>-linux-x64.fpk` 替换为**签名包**，并刷新同名 `.sha256`
+  - 没证书 / 没 fnpack（如 Windows 无证书环境）→ 打 WARN 保留未签名包，构建不中断
+  - 工具和证书都在但签坏 → **报错中止**，绝不静默把未签名包当正式包
+  - `TC_NOSIGN=1` 可强制跳过签名（纯本地调试）
+  - 私钥只在开发机 `fnpack cert import` 处，不在仓库；证书只能从飞牛官方开发者平台申请
+- **fpk 自检（2026-12-02 加）**：出包与签名后各跑一次共享自检器 `AI/_tool/bin/fpk-verify`（未签名件加 `--allow-unsigned` 只查结构，签名件全量查 `checksums.json` 逐文件 SHA-256 + 证书 DER 指纹），不通过即中止。打包硬约束（详见 `AI/_tool/docs/2026-12-02_飞牛FPK签名自检与上架要点.md`）：manifest 行尾必须 LF、`desktop_applaunchname` ≤32 字符且与 `ui/config` 的 `.url` 键一致、`appname` 升级时一个字符都不能动、**签名后不要再动包**（补权限/转行尾都要挪到打包前）
+- **平台规则（2026-12-02 官方更新）**：manifest 当前合规（`platform=x86`、`os_min_version=1.2.1200`、单端口 `service_port=28719`、`run-as=package`）；若以后用向导变量/多端口需 `os_min_version>=1.2.1200`；文件接口须按真实 `/vol*` + 授权目录 + 卷边界校验、读/写/删分别校验；**勿用 `st_dev+inode` 长期识别文件**（用文件系统 UUID）；可选 `feature.app` 配 App WebUI 容器（App≥1.36.0）。规则速查 `AI/_tool/docs/2026-12-02_飞牛开放平台更新解读与上架规则.md`，官方原文 `AI/_tool/docs/fnos-platform/llms-full.txt`（`fnos-docs-sync` 刷新）
