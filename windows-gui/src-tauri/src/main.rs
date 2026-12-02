@@ -503,12 +503,21 @@ fn queue_send_toast(text: &str) {
     if std::fs::create_dir_all(&dir).is_err() {
         return;
     }
-    let seq = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
+    // seq 单调递增：资源管理器多选文件会按每个文件各起一个 --send-to 进程，
+    // 同一毫秒完成的两条 seq 相同会被 watcher 去重；时钟回拨（NTP 校时）同理。
+    let last_seq = std::fs::read_to_string(dir.join("send-toast.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| v.get("seq").and_then(|x| x.as_u64()))
         .unwrap_or(0);
+    let seq = last_seq + 1;
     let body = serde_json::json!({ "seq": seq, "text": text }).to_string();
-    let tmp = dir.join("send-toast.json.tmp");
+    // 临时名带 pid：多个 --send-to 进程并发写同一个 tmp 会互相覆盖，甚至把半截 JSON 顶到正式名。
+    let tmp = dir.join(format!(
+        "send-toast.json.tmp-{}-{}",
+        std::process::id(),
+        seq
+    ));
     if std::fs::write(&tmp, body).is_ok() {
         let _ = std::fs::rename(&tmp, dir.join("send-toast.json"));
     }
@@ -599,7 +608,9 @@ fn default_config(data: &std::path::Path) -> String {
          log_level = \"info\"\n\
          trust_mode = \"closed\"\n\
          streams = 4\n\
-         hash_cache = true\n",
+         // 默认关：与 NAS 安装脚本、核心默认一致。缓存只凭「路径+大小+秒级 mtime」采信，
+         // cp -p 覆盖/备份还原会把「内容已变」误判成「没变」而跳过传输 —— 静默漏传，与红线冲突。\n\
+         hash_cache = false\n",
         recv = recv,
         id = norm(data.join("identity")),
         log = norm(data.join("logs")),
@@ -620,7 +631,7 @@ fn start_daemon(app: &tauri::AppHandle, d: &Daemon) -> Result<(), String> {
     if !cfg.exists() {
         std::fs::write(&cfg, default_config(&data)).map_err(|e| e.to_string())?;
     }
-    let child = Command::new(&exe)
+    let mut child = Command::new(&exe)
         .arg("daemon")
         .arg("--config")
         .arg(&cfg)
@@ -628,9 +639,22 @@ fn start_daemon(app: &tauri::AppHandle, d: &Daemon) -> Result<(), String> {
         .spawn()
         .map_err(|e| format!("启动接收进程失败: {e}"))?;
     let pid = child.id();
+    // spawn 成功不代表活着：端口被占、config 写坏、杀软拦截都会让 daemon 秒退，
+    // 不检查的话管理页白屏、托盘还显示在线，用户无从判断。
+    std::thread::sleep(std::time::Duration::from_millis(800));
+    if let Ok(Some(_status)) = child.try_wait() {
+        return Err(format!(
+            "接收进程启动后立刻退出（端口被占、配置写坏或被杀软拦截），详见 {}",
+            cfg.parent().unwrap_or(&cfg).join("logs").join("desktop-startup.log").display()
+        ));
+    }
     *d.child.lock().unwrap() = Some(child);
     // 绑定 Job Object：桌面壳退出/崩溃时系统连带结束 daemon，杜绝孤儿抢端口
-    *d.job.lock().unwrap() = Some(attach_kill_on_close_job(pid));
+    let job = attach_kill_on_close_job(pid);
+    if job == 0 {
+        eprintln!("[通传] Job Object 绑定失败：壳退出后 daemon 可能变孤儿");
+    }
+    *d.job.lock().unwrap() = Some(job);
     Ok(())
 }
 
@@ -650,18 +674,26 @@ fn report_start_error(app: &tauri::AppHandle, err: &str) {
 }
 
 fn stop_daemon(d: &Daemon) {
-    if let Some(mut c) = d.child.lock().unwrap().take() {
+    let mut c = d.child.lock().unwrap().take();
+    if let Some(mut c) = c.as_mut() {
         // 先尝试优雅关闭（taskkill 不带 /F 发关闭请求，daemon 有机会 flush 历史/队列），
-        // 给 0.5s 收尾，再强杀。原先直接 kill 可能在写 JSONL 中途切断，留下半截记录。
+        // 最多等 0.5s 再强杀。原先直接 kill 可能在写 JSONL 中途切断，留下半截记录。
+        // 注意：sleep 必须在释放 child 锁之后——持锁睡 0.5s 会让重启接收的调用方一起卡住。
         let pid = c.id().to_string();
+        let handle = c;
         let _ = Command::new("taskkill")
             .args(["/PID", &pid])
             .creation_flags(CREATE_NO_WINDOW)
             .status();
-        std::thread::sleep(std::time::Duration::from_millis(500));
-        let _ = c.try_wait();
-        let _ = c.kill();
-        let _ = c.wait();
+        for _ in 0..5 {
+            match handle.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(100)),
+                Err(_) => break,
+            }
+        }
+        let _ = handle.kill();
+        let _ = handle.wait();
         // 关掉 Job Object 句柄：若 daemon 还有残留进程会被系统连带终止；随后释放句柄
         if let Some(j) = d.job.lock().unwrap().take() {
             close_job(j);
@@ -887,13 +919,23 @@ fn watch_received(app: tauri::AppHandle, history: PathBuf) {
                 continue;
             }
             let mut buf = String::new();
+            let mut read_ok = false;
             if let Ok(mut f) = File::open(&history) {
                 if f.seek(SeekFrom::Start(pos)).is_ok() {
-                    let _ = f.take(len - pos).read_to_string(&mut buf);
+                    read_ok = f.take(len - pos).read_to_string(&mut buf).is_ok();
                 }
             }
-            pos = len;
-            for line in buf.lines() {
+            if !read_ok {
+                // 读失败（文件被占用/半截 UTF-8）不能推进 pos：否则这段里的完整记录
+                // 会被永久跳过，漏弹「收到文件」。下一轮重试。
+                continue;
+            }
+            // 只消费到最后一个完整换行为止：末尾的半行留到下一轮，
+            // 避免把「写到一半」的半行当记录解析失败后连带丢掉后面已完整的行。
+            let complete_end = buf.rfind('\n').map(|i| i + 1).unwrap_or(0);
+            let (complete, _tail) = buf.split_at(complete_end);
+            pos += complete.len() as u64;
+            for line in complete.lines() {
                 let v: serde_json::Value = match serde_json::from_str(line) {
                     Ok(v) => v,
                     Err(_) => continue,

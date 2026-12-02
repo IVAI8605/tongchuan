@@ -1704,6 +1704,8 @@ fn run(args: &[String]) -> Result<(), cli::error::CliError> {
                 }
                 None
             };
+            // 把门禁交给 DaemonState：管理页改「严格配对模式」时要能热切运行中的门禁
+            *state.gate.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&gate));
             let hub = Arc::new(
                 ReceiverHub::new(
                     Arc::new(acc),

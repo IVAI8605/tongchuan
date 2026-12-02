@@ -262,7 +262,9 @@ pub enum GateVerdict {
 /// 接收端的信任门禁：持有与 CLI/管理页同一份信任库，按当前策略判定每场会话。
 pub struct TrustGate {
     pub store: Arc<TrustStore>,
-    pub mode: TrustMode,
+    /// 运行期可改：管理页把「严格配对模式」切回 closed 必须立刻生效，
+    /// 否则界面/日志都显示已关闭、实际门还开着（fail-open）。
+    pub mode: std::sync::RwLock<TrustMode>,
     pub pair_code: Option<String>,
     /// v0.20：二维码一次性令牌。None = 未启用（旧调用方行为不变）。
     /// 与生成二维码的界面共用同一个实例，界面撤销后这里立刻跟着失效。
@@ -276,11 +278,20 @@ impl TrustGate {
     pub fn new(store: Arc<TrustStore>, mode: TrustMode, pair_code: Option<String>) -> Self {
         Self {
             store,
-            mode,
+            mode: std::sync::RwLock::new(mode),
             pair_code,
             tokens: None,
             pair_fails: std::sync::Mutex::new((0, 0)),
         }
+    }
+
+    /// 运行期切换信任模式（管理页保存设置后调用）。
+    pub fn set_mode(&self, mode: TrustMode) {
+        *self.mode.write().unwrap_or_else(|e| e.into_inner()) = mode;
+    }
+
+    pub fn current_mode(&self) -> TrustMode {
+        *self.mode.read().unwrap_or_else(|e| e.into_inner())
     }
 
     /// 挂上一次性令牌表（v0.20 二维码配对）
@@ -379,7 +390,7 @@ impl TrustGate {
             return Ok(GateVerdict::Allow);
         }
 
-        if self.mode == TrustMode::Open {
+        if self.current_mode() == TrustMode::Open {
             // 安全功能默认关闭（open）：只放行，不把陌生发送方写进信任表。
             // 否则信任表会堆满 name=unknown 的自动条目，反而让人误判「谁被信任了」；
             // 真要审计就看历史/日志。需要按设备管理信任时，把模式切到 closed。
@@ -763,6 +774,23 @@ fn plan_layout(
                 return Err(io_err(format!(
                     "duplicate destination path in one transfer: {}（两个源文件会落到同一位置，请在源端改名或分开传）",
                     p.display()
+                )));
+            }
+        }
+        // 半成品命名空间也不能撞上任何正式文件名：清单里同时有 `x` 和 `x.tcpart` 时，
+        // 收尾/让位逻辑会互相改名或覆盖。远程清单能构造这种交叉，必须在 ACK 前拒绝。
+        for p in &part_paths {
+            if seen.contains(p.as_path()) {
+                return Err(io_err(format!(
+                    "清单里的正式文件名与半成品路径冲突（{}），请在源端改名后重发",
+                    p.display()
+                )));
+            }
+            let map = PathBuf::from(format!("{}.map", p.to_string_lossy()));
+            if seen.contains(map.as_path()) {
+                return Err(io_err(format!(
+                    "清单里的正式文件名与位图路径冲突（{}），请在源端改名后重发",
+                    map.display()
                 )));
             }
         }
@@ -1889,9 +1917,13 @@ pub fn run_receiver_with_store_gate_streams(
     let (mut ctrl, peer_addr) = accepter.accept_with_peer()?;
     // 单会话接收没有 hub 那层超时：一条只连不发（或发长度前缀不发正文）的静默连接
     // 会把接收 worker 永久卡在 read_exact 上，只能重启 App 才能恢复。这里补首包读超时。
-    // SO_RCVTIMEO 是「每次 read」而非整场累计，后续控制读同样受益，不影响长传输。
     let _ = ctrl.set_read_timeout(Some(Duration::from_secs(30)));
     // 首包 Hello 在信任判定之前读，用小上限，避免对端声明 64MiB 预分配把内存吃光。
+    //
+    // 这里刻意「读失败就返回错误」而不是循环 accept：单会话入口（tc recv / 安卓接收）的
+    // 语义就是「服务一场传输」，TLS 指纹不符、配对码错这些正常失败也必须能立刻返回给调用方。
+    // 若改成循环，握手失败会变成永久等待（e2e 的两条「应当报错」用例直接挂死）。
+    // 常驻接收走 ReceiverHub::serve，那条路径本来就有 accept 循环 + 连接数上限。
     let first = read_message_capped::<_, Control>(&mut ctrl, MAX_SMALL_MESSAGE_LEN)?;
     // 读到 HELLO 说明 TLS 握手已完成，这时取客户端证书才是可靠的
     let peer_fp = ctrl.peer_cert_fingerprint();
@@ -1950,7 +1982,12 @@ impl DataConn for AcceptNext<'_> {
                 Err(_) => continue,
             };
             match first {
-                Control::DataHello { txn_id: got_id, .. } if got_id == txn_id => got.push(stream),
+                Control::DataHello { txn_id: got_id, .. } if got_id == txn_id => {
+                    // 首包读完就清掉读超时：数据阶段可能长时间没有新块（发送端暂停、
+                    // 慢盘读大块），首包的 30/60 秒限时不该继续约束整场传输。
+                    let _ = stream.set_read_timeout(None);
+                    got.push(stream)
+                }
                 Control::DataHello { txn_id: got, .. } => {
                     let _ = write_message(
                         &mut stream,
@@ -2982,7 +3019,10 @@ impl ReceiverHub {
             );
             return;
         };
-        // 投递失败说明会话线程已退出（超时或出错），连接随发送端一起丢弃即可
+        // 投递失败说明会话线程已退出（超时或出错），连接随发送端一起丢弃即可。
+        // 首包限时只用于挡沉默连接，数据阶段可能长时间没新块（暂停/慢盘），这里清掉。
+        let mut stream = stream;
+        let _ = stream.set_read_timeout(None);
         let _ = sender.send(stream);
     }
 
@@ -3091,6 +3131,36 @@ impl DataConn for ChannelData {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    /// 管理页把「严格配对模式」切回 closed 必须立刻生效：以前 mode 在启动时固化，
+    /// 页面显示已关闭、实际仍按 open 放行（安全开关空转，fail-open）。
+    #[test]
+    fn trust_gate_mode_switches_at_runtime() {
+        let dir = std::env::temp_dir().join(format!("tc-gate-mode-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Arc::new(TrustStore::new(&dir));
+        let gate = TrustGate::new(store, TrustMode::Open, None);
+        let dev = crate::manifest::DeviceInfo {
+            id: "dev".into(),
+            name: "测试设备".into(),
+            platform: "windows".into(),
+        };
+        assert!(matches!(
+            gate.evaluate(None, &dev, None).unwrap(),
+            GateVerdict::Allow
+        ));
+        gate.set_mode(TrustMode::Closed);
+        assert!(matches!(
+            gate.evaluate(None, &dev, None).unwrap(),
+            GateVerdict::Deny(_)
+        ));
+        gate.set_mode(TrustMode::Open);
+        assert!(matches!(
+            gate.evaluate(None, &dev, None).unwrap(),
+            GateVerdict::Allow
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// v1.4.1：预热只取少量普通文件（跳过 .tcpart 这类内部文件），单文件源也能取到。
     #[test]

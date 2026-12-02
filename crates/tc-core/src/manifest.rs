@@ -69,8 +69,28 @@ impl Manifest {
                                                                     // 单文件块数：8 TiB / 8 MiB = 1,048,576 块就是绝对上限，再多也超出总字节上限。
                                                                     // 旧值 16M 块（≈128 PiB）纯属摆设，会被用来放大内存分配，收紧到实际可达范围。
         const MAX_BLOCKS_PER_FILE: u64 = 1_100_000;
+        // 目录维度同样要设上限：roots/dirs 之前完全不查，64 MiB 清单能塞进上百万条目录，
+        // 接收端 plan_layout 会为每条目录做一次 canonicalize，CPU/内存被放大到不可用。
+        const MAX_ROOTS: usize = 4096;
+        const MAX_TOTAL_DIRS: usize = 200_000;
+        const MAX_DIR_CHARS: usize = 32 * 1024 * 1024;
         if self.files.len() > MAX_FILES {
             return Err(format!("清单文件数过多（{}）", self.files.len()));
+        }
+        if self.roots.len() > MAX_ROOTS {
+            return Err(format!("清单根目录数过多（{}）", self.roots.len()));
+        }
+        let mut total_dirs = 0usize;
+        let mut dir_chars = 0usize;
+        for r in &self.roots {
+            total_dirs += r.dirs.len();
+            dir_chars += r.dirs.iter().map(|d| d.len()).sum::<usize>();
+        }
+        if total_dirs > MAX_TOTAL_DIRS {
+            return Err(format!("清单目录数过多（{total_dirs}）"));
+        }
+        if dir_chars > MAX_DIR_CHARS {
+            return Err(format!("清单目录名总长度过大（{dir_chars} 字节）"));
         }
         // 关键：以「各文件 size 之和」为准，而不是只信声明里的 total_bytes。
         // 攻击方式：total_bytes 填 0 绕过字节上限，但 files 里塞超大 size，接收端照样按 size
@@ -136,7 +156,7 @@ pub fn build_manifest_with_progress(
         let mut raw_files: Vec<(String, PathBuf)> = preset.clone();
         // 目录根才需要递归；文件根的文件清单已经在 plan_roots 里备好
         if raw_files.is_empty() {
-            collect(root_path, Path::new(""), &mut dirs, &mut raw_files)?;
+            collect(root_path, Path::new(""), 0, &mut dirs, &mut raw_files)?;
         }
         dirs.sort();
         raw_files.sort_by(|a, b| a.0.cmp(&b.0));
@@ -379,9 +399,19 @@ pub fn plan_roots(paths: &[PathBuf]) -> io::Result<Vec<(String, PathBuf, Vec<(St
 fn collect(
     root: &Path,
     rel: &Path,
+    depth: usize,
     dirs: &mut Vec<String>,
     out: &mut Vec<(String, PathBuf)>,
 ) -> io::Result<()> {
+    if depth > 64 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "目录层级过深（>64），疑似目录联接成环: {}",
+                root.join(rel).display()
+            ),
+        ));
+    }
     for entry in fs::read_dir(root.join(rel))? {
         let entry = entry?;
         let name = entry.file_name();
@@ -390,11 +420,21 @@ fn collect(
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "non-utf8 file name"))?
             .to_string();
         let child_rel = rel.join(&name);
+        // 只有 Windows 需要把 `\` 归一成 `/`；Unix 上反斜杠是合法文件名字符，
+        // 一并替换会让发送端按改写后的路径去开源文件，直接 NotFound（含该文件的整场传输都失败）。
+        #[cfg(windows)]
         let rel_text = child_rel.to_string_lossy().replace('\\', "/");
+        #[cfg(not(windows))]
+        let rel_text = child_rel.to_string_lossy().to_string();
         let kind = entry.file_type()?;
+        // Windows 的目录联接（mklink /J）不是符号链接、is_dir() 又为 true，不排除就会
+        // 把用户没选中的目录（甚至整盘）递归进清单，成环时还会一路扫到路径过长。
+        if skip_reparse_point(&kind) {
+            continue;
+        }
         if kind.is_dir() {
             dirs.push(rel_text);
-            collect(root, &child_rel, dirs, out)?;
+            collect(root, &child_rel, depth + 1, dirs, out)?;
         } else if kind.is_file() {
             // 符号链接等其它类型直接跳过，避免接收端跟随链接写到目标目录之外
             out.push((rel_text, entry.path()));
@@ -412,6 +452,19 @@ fn file_mode(meta: &fs::Metadata) -> u32 {
 #[cfg(not(unix))]
 fn file_mode(_meta: &fs::Metadata) -> u32 {
     0o644 // Windows 没有 POSIX 权限位，落盘时由系统自行决定
+}
+
+/// 符号链接与 Windows 目录联接一律不进清单：既防路径穿越，也防把没选中的目录递归发出去。
+fn skip_reparse_point(kind: &std::fs::FileType) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileTypeExt;
+        kind.is_symlink() || kind.is_junction()
+    }
+    #[cfg(not(windows))]
+    {
+        kind.is_symlink()
+    }
 }
 
 fn new_txn_id() -> String {
@@ -452,6 +505,61 @@ mod tests {
             block_hashes: vec![String::new(); 3],
         };
         assert_eq!(e.block_count(), 3);
+    }
+
+    /// roots/dirs 之前完全不设上限：64 MiB 清单能塞进上百万条目录，接收端 plan_layout
+    /// 每条做一次 canonicalize，CPU/内存被放大到不可用（DoS）。
+    #[test]
+    fn validate_bounds_caps_roots_and_dirs() {
+        let dev = DeviceInfo {
+            id: "d".into(),
+            name: "n".into(),
+            platform: "linux".into(),
+        };
+        let mut m = Manifest {
+            txn_id: "t".into(),
+            device: dev,
+            roots: vec![],
+            files: vec![],
+            total_bytes: 0,
+            total_files: 0,
+        };
+        m.roots = (0..5000)
+            .map(|i| Root {
+                id: format!("r{i}"),
+                name: "x".into(),
+                mode: "send".into(),
+                dirs: vec![],
+            })
+            .collect();
+        assert!(m.validate_bounds().is_err(), "根目录数必须设上限");
+        m.roots = vec![Root {
+            id: "r0".into(),
+            name: "x".into(),
+            mode: "send".into(),
+            dirs: (0..300_000).map(|_| "d".to_string()).collect(),
+        }];
+        assert!(m.validate_bounds().is_err(), "目录条数必须设上限");
+    }
+
+    /// Unix 上反斜杠是合法文件名字符：collect 不能把它改写成路径分隔符，
+    /// 否则发送端按改写后的路径开源文件直接 NotFound，含该文件的整场传输都失败。
+    #[cfg(unix)]
+    #[test]
+    fn backslash_in_filename_is_preserved_on_unix() {
+        let dir = plan_test_dir("backslash");
+        fs::write(dir.join("a\\b.txt"), b"x").unwrap();
+        let m = build_manifest(
+            &[dir.clone()],
+            DeviceInfo {
+                id: "d".into(),
+                name: "n".into(),
+                platform: "linux".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(m.files[0].rel_path, "a\\b.txt");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -397,6 +397,14 @@ pub struct DaemonState {
     /// 日志/历史保留窗口（秒），由配置 log_days 换算。用原子量是为了 log() 与
     /// recent_logs() 不必去抢 config 锁（前者常在已持锁路径里调用）。
     log_window_secs: AtomicU64,
+    /// 「刷新设备」结果的短缓存 (取到时刻毫秒, 设备列表)。
+    /// 发现要等一个广播周期（5.5 秒），每个请求都真等会占满管理页的连接线程。
+    pub discover_cache: Mutex<Option<(u128, Vec<PeerInfo>)>>,
+    /// 「刷新设备」单飞标记：同一时刻只让一条请求真正等广播，其余轮询缓存。
+    pub discover_busy: Mutex<bool>,
+    /// 运行中的信任门禁。管理页把「严格配对模式」切回 closed 后必须立刻生效——
+    /// 之前门禁的 mode 在启动时固化，页面显示已关闭、实际仍放行（fail-open）。
+    pub gate: Mutex<Option<Arc<crate::session::TrustGate>>>,
     /// 配置落盘的串行化锁。以前是在持有 config 锁的状态下直接 save()，
     /// 磁盘慢/被占用时会把所有只读配置的请求（状态页、发送、信任）一起卡住。
     /// 现在改成：拿 config 锁只做内存修改并克隆一份，释放后再拿这把锁落盘，
@@ -432,6 +440,9 @@ impl DaemonState {
             history: Mutex::new(Vec::new()),
             send_job: Mutex::new(None),
             pair: Arc::new(crate::pair::PairTokens::new()),
+            gate: Mutex::new(None),
+            discover_cache: Mutex::new(None),
+            discover_busy: Mutex::new(false),
             log_level: AtomicU8::new(rank.unwrap_or(2)),
             log_max_bytes: AtomicU64::new(max_bytes),
             log_window_secs: AtomicU64::new(window),
@@ -475,6 +486,16 @@ impl DaemonState {
                 }
             })
             .collect();
+        // 再按长度截断：txnId/version/设备名都来自对端，64 KiB 的首包全塞进 msg 时
+        // 每条拒绝日志都会带 64 KiB 进内存表与磁盘，几万次连接就能把 daemon 撑爆。
+        const MAX_LOG_MSG: usize = 4096;
+        let msg: String = if msg.chars().count() > MAX_LOG_MSG {
+            let mut t: String = msg.chars().take(MAX_LOG_MSG).collect();
+            t.push_str("…(截断)");
+            t
+        } else {
+            msg
+        };
         let msg = msg.as_str();
         // 低于当前级别的行直接丢：内存与磁盘都不留，免得「调试关了日志还在涨」
         let rank = log_level_rank(level).unwrap_or(2);

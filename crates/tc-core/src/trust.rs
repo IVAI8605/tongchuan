@@ -62,6 +62,8 @@ pub struct TrustStore {
     /// 若每次都追加一行，trust.jsonl 会被刷到很大；这里按指纹做落盘节流，
     /// 内存里的「待确认」列表仍每次更新，只是不再无脑写盘。
     denied_throttle: Mutex<BTreeMap<String, i64>>,
+    /// 全局落盘配额：(窗口起点, 窗口内已写行数)。换证书就能换指纹，只按指纹节流挡不住刷盘。
+    denied_global: Mutex<(i64, u32)>,
 }
 
 impl TrustStore {
@@ -76,7 +78,25 @@ impl TrustStore {
                 bad_lines: 0,
             }),
             denied_throttle: Mutex::new(BTreeMap::new()),
+            denied_global: Mutex::new((0, 0)),
         }
+    }
+
+    /// 全局配额：5 分钟窗口内最多落盘 200 条 denied。
+    /// 正常家用局域网一天也不会有几条；超出的只留在内存的「待确认」里。
+    fn denied_global_allow(&self) -> bool {
+        const WINDOW: i64 = 300;
+        const MAX_PER_WINDOW: u32 = 200;
+        let now = now_secs();
+        let mut g = self.denied_global.lock().unwrap_or_else(|e| e.into_inner());
+        if now.saturating_sub(g.0) >= WINDOW {
+            *g = (now, 0);
+        }
+        if g.1 >= MAX_PER_WINDOW {
+            return false;
+        }
+        g.1 += 1;
+        true
     }
 
     pub fn path(&self) -> &Path {
@@ -135,16 +155,24 @@ impl TrustStore {
         let fp = normalize_fp(fp)?;
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         self.reload_locked(&mut g)?;
+        // name/platform 直接来自对端 HELLO，未截断时一条 64 KiB 的首包就能往 trust.jsonl
+        // 写 64 KiB；换指纹重试即可把文件刷爆（每个新指纹都能绕过节流）。
         let ev = TrustEvent {
             ts: now_secs(),
             op: "denied".into(),
             fp: fp.clone(),
             alias: String::new(),
-            name: name.to_string(),
-            platform: platform.to_string(),
+            name: clip(name, 128),
+            platform: clip(platform, 64),
             by: "gate".into(),
             note: note.to_string(),
         };
+        // 节流键之外再加一道总量闸：攻击者每次换一张自签证书就是新指纹，只按指纹节流挡不住。
+        // 全局 5 分钟窗口内最多写 N 行，超出只更新内存里的「待确认」。
+        if !self.denied_global_allow() {
+            g.denied.insert(fp, ev);
+            return Ok(());
+        }
         // 落盘节流：同一指纹 5 分钟内只写一行，避免未信任设备反复重试把 trust.jsonl 刷爆。
         // 内存里的「待确认」仍每次更新，展示不受影响。
         let now = ev.ts;
@@ -284,9 +312,24 @@ impl TrustStore {
 }
 
 /// 强制重放：自己刚写过文件，不能指望文件系统时间戳立刻变化。
+///
+/// 顺序很关键：先取 stamp → 再 replay。反过来（replay 后取 stamp）会漏掉「两步之间
+/// 别的进程追加的一条 revoke」——内存里没有这次撤销，stamp 却已经是新的，下一次
+/// reload_locked 看到 stamp 相同直接返回，撤销被永久漏判。
+/// 重放后若 stamp 又变了，说明期间有人写入，重试几轮；仍不一致就退回「下次 reload 再处理」。
 fn force_reload(path: &Path, g: &mut Inner) -> io::Result<()> {
-    replay(path, g)?;
-    g.stamp = file_stamp(path)?;
+    for _ in 0..3 {
+        let before = file_stamp(path)?;
+        replay(path, g)?;
+        let after = file_stamp(path)?;
+        if before == after {
+            g.stamp = after;
+            return Ok(());
+        }
+    }
+    // 文件一直在被别人写：这次重放的内容可能已过期，把 stamp 置空逼下次 reload 重放，
+    // 宁可多读一次也不能漏掉撤销。
+    g.stamp = None;
     Ok(())
 }
 
@@ -338,10 +381,12 @@ fn replay(path: &Path, g: &mut Inner) -> io::Result<()> {
 }
 
 fn apply(map: &mut BTreeMap<String, TrustedPeer>, ev: &TrustEvent) -> bool {
-    let fp = ev.fp.trim().to_ascii_lowercase();
-    if fp.is_empty() {
+    // 必须用 normalize_fp 而不是简单 lowercase：查询侧会去掉 `:` 与空格并校验 64 位 hex，
+    // 手工/旧格式写入的 `aa:bb:...` 若原样入库，is_trusted 永远查不到（批准无效），
+    // 更糟的是 revoke 删不掉规范键 —— 设备会继续被信任。
+    let Ok(fp) = normalize_fp(&ev.fp) else {
         return false;
-    }
+    };
     match ev.op.as_str() {
         "add" => {
             let e = map.entry(fp.clone()).or_insert_with(|| TrustedPeer {
@@ -386,6 +431,11 @@ fn apply(map: &mut BTreeMap<String, TrustedPeer>, ev: &TrustEvent) -> bool {
         "denied" => true,
         _ => false,
     }
+}
+
+/// 对端可控字符串入库前截断：只保留前 `max` 个字符。
+fn clip(s: &str, max: usize) -> String {
+    s.chars().take(max).collect()
 }
 
 fn append_line(path: &Path, ev: &TrustEvent) -> io::Result<()> {
@@ -539,5 +589,20 @@ mod tests {
         let store = TrustStore::new(&dir);
         assert_eq!(store.bad_lines().unwrap(), 0, "回放不应出现坏行");
         assert_eq!(store.list().unwrap().len(), total, "回放后事件条数应完整");
+    }
+    /// 手工/旧格式写入的带冒号指纹必须按规范化键入库：否则 add 查不到（批准无效），
+    /// revoke 更删不掉规范键 —— 设备会继续被信任。
+    #[test]
+    fn colon_formatted_fingerprint_is_normalized_on_apply() {
+        let dir = std::env::temp_dir().join(format!("tc-trust-colon-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = TrustStore::new(&dir);
+        let fp = "aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99:aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99";
+        store.approve(fp, "", "设备", "windows", "manual").unwrap();
+        // 查询侧用的是规范化键（不带冒号）：批准必须能查到
+        assert!(store.is_trusted(fp).unwrap(), "带冒号格式批准后必须能查到");
+        store.revoke(fp, "manual", "测试").unwrap();
+        assert!(!store.is_trusted(fp).unwrap(), "revoke 也必须按规范键生效");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

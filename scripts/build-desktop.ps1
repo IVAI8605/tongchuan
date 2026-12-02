@@ -40,11 +40,12 @@ $got = (& $tcExe version | Out-String).Trim()
 if ($got -ne $ver) { throw "tc.exe 版本 $got 与 Cargo.toml $ver 不一致" }
 Write-Output ("TC_EXE PASS version=" + $got)
 
-# 3) 桌面壳自己的两处版本也要跟 Cargo 一致
-foreach ($p in @((Join-Path $tauriDir 'Cargo.toml'), (Join-Path $tauriDir 'tauri.conf.json'))) {
-    $txt = Get-Content $p -Raw
-    if ($txt -notmatch [regex]::Escape($ver)) { throw "$p 里没有版本 $ver" }
-}
+# 3) 桌面壳自己的两处版本也要跟 Cargo 一致（精确比较，不能用子串——
+#    1.8.2 会命中 1.8.20 / 依赖版本号，版本漂移照样放打包过）。
+$conf = Get-Content (Join-Path $tauriDir 'tauri.conf.json') -Raw | ConvertFrom-Json
+if ([string]$conf.version -ne $ver) { throw "tauri.conf.json 版本 $($conf.version) 与 Cargo.toml $ver 不一致" }
+$ct = Get-Content (Join-Path $tauriDir 'Cargo.toml') -Raw
+if ($ct -notmatch "(?m)^version\s*=\s*`"$ver`"$") { throw "windows-gui Cargo.toml 版本与 Cargo.toml $ver 不一致" }
 
 # 4) 出 NSIS 安装包
 # tauri build 会自己调 `cargo metadata`，但 npx 起的子进程不一定继承到 cargo 的 PATH

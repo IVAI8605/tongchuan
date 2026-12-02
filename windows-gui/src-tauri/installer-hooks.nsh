@@ -10,4 +10,15 @@
   nsExec::Exec 'taskkill /F /IM tongchuan-desktop.exe /T'
   nsExec::Exec 'taskkill /F /IM tc.exe /T'
   Sleep 800
+  ; 卸载必须清右键菜单：不删的话「用通传发送到 …」残留指向已删除的 exe，
+  ; 用户点了报错，之后装到别的路径也会被旧项干扰。升级不必删（壳启动会重建）。
+  StrCpy $0 0
+  Loop_:
+    StrCmp $0 4 Loop_End
+    DeleteRegKey HKCU "Software\Classes\*\shell\TongchuanMenu_$0"
+    DeleteRegKey HKCU "Software\Classes\Directory\shell\TongchuanMenu_$0"
+    DeleteRegKey HKCU "Software\Classes\Folder\shell\TongchuanMenu_$0"
+    IntOp $0 $0 + 1
+    Goto Loop_
+  Loop_End:
 !macroend

@@ -267,13 +267,31 @@ fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
+/// 写接口只接受 JSON：跨源页面发 `application/json` 会先发预检，而本服务不返回任何
+/// CORS 头，预检必然失败；`text/plain`/表单类型则属于「简单请求」能直接打进来。
+fn json_content_type(headers: &HashMap<String, String>) -> bool {
+    headers
+        .get("content-type")
+        .map(|v| {
+            let v = v.trim().to_ascii_lowercase();
+            v.starts_with("application/json")
+        })
+        .unwrap_or(false)
+}
+
 fn unhex(s: &str) -> Option<Vec<u8>> {
-    if !s.len().is_multiple_of(2) {
+    if !s.len().is_multiple_of(2) || !s.is_ascii() {
         return None;
     }
-    (0..s.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok())
+    // 按字节切：先确认整串 ASCII，`&s[i..i+2]` 才不会落在多字节字符中间 panic
+    // （manage.pwd 被改坏成含中文时，登录线程曾会在这里 panic）。
+    s.as_bytes()
+        .chunks(2)
+        .map(|c| {
+            let hi = (c[0] as char).to_digit(16)?;
+            let lo = (c[1] as char).to_digit(16)?;
+            Some(((hi << 4) | lo) as u8)
+        })
         .collect()
 }
 
@@ -414,7 +432,13 @@ fn list_dirs(path: &str, roots: &[PathBuf]) -> io::Result<DirListResp> {
             ));
         }
         let parent = base.parent().map(|p| p.display().to_string());
+        // 边读边截断：百万级目录若先全量收集再排序，几百 MB 的字符串能把 daemon 内存打爆，
+        // 连带正在进行的传输一起挂。两类各自留 500 额度，满了就停止收集（排序只在这批上做）。
+        const MAX_ENTRIES: usize = 500;
         for entry in fs::read_dir(&base)? {
+            if dirs.len() >= MAX_ENTRIES && files.len() >= MAX_ENTRIES {
+                break;
+            }
             let entry = entry?;
             // 跟随符号链接会跳出用户当前所在的树；只认真正的目录项和文件
             let is_dir = match entry.file_type() {
@@ -428,8 +452,10 @@ fn list_dirs(path: &str, roots: &[PathBuf]) -> io::Result<DirListResp> {
             }
             let p = entry.path().display().to_string();
             if is_dir {
-                dirs.push(p)
-            } else {
+                if dirs.len() < MAX_ENTRIES {
+                    dirs.push(p)
+                }
+            } else if files.len() < MAX_ENTRIES {
                 files.push(p)
             }
         }
@@ -706,7 +732,19 @@ fn handle(
             (200, "text/html", PAGE.as_bytes().to_vec())
         }
     } else if authed {
-        route(state, &method, &path, &query, &body, fingerprint, limit)
+        // CSRF 兜底：Cookie 是 SameSite=Strict，但「同站」不等于「同源」——
+        // NAS 上另一个端口（别的应用/被攻破的容器）算同站，它可以用 text/plain 发
+        // 简单请求绕过预检，借管理员浏览器调 /api/send 把任意可读文件发出去。
+        // 所有写接口一律要求 application/json（跨源发这个类型必触发预检，而我们不返回 CORS 头）。
+        if method != "GET" && !json_content_type(&headers) {
+            (
+                415,
+                "text/plain",
+                "415 只接受 application/json 请求\n".as_bytes().to_vec(),
+            )
+        } else {
+            route(state, &method, &path, &query, &body, fingerprint, limit)
+        }
     } else {
         (
             401,
@@ -927,9 +965,71 @@ fn route(
         // 不在这里自己 bind 端口——两个 socket 抢同一个 UDP 端口时包只会流向其中一个，
         // 反而可能让常驻监听漏掉公告（v0.13.1 起改为等待后台线程收齐）。
         ("GET", "/api/discover") => {
-            // 对端广播间隔是 5 秒，等 5.5 秒保证覆盖一整轮
+            // 对端广播间隔 5 秒，等 5.5 秒保证覆盖一整轮；但每次刷新都真睡 5.5 秒，
+            // 登录后连点几次就能把 128 条连接线程吃光（管理页整体不可用）。
+            // 做法：结果缓存 5 秒 + 单飞（同一时刻只有一条请求真正等，其余轮询缓存）。
+            const TTL_MS: u128 = 5000;
+            let now_ms = || {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis())
+                    .unwrap_or(0)
+            };
+            let fresh = |c: &Option<(u128, Vec<PeerInfo>)>| -> Option<Vec<PeerInfo>> {
+                match c {
+                    Some((at, peers)) if now_ms().saturating_sub(*at) < TTL_MS => {
+                        Some(peers.clone())
+                    }
+                    _ => None,
+                }
+            };
+            if let Some(peers) = fresh(
+                &state
+                    .discover_cache
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()),
+            ) {
+                return json(&peers);
+            }
+            // 单飞标记：拿不到就说明别的请求正在等广播，轮询缓存最多 6 秒
+            let leader = {
+                let mut busy = state
+                    .discover_busy
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if *busy {
+                    false
+                } else {
+                    *busy = true;
+                    true
+                }
+            };
+            if !leader {
+                for _ in 0..60 {
+                    thread::sleep(std::time::Duration::from_millis(100));
+                    if let Some(peers) = fresh(
+                        &state
+                            .discover_cache
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner()),
+                    ) {
+                        return json(&peers);
+                    }
+                }
+                // 领头的那条还没等到结果（极少见）：直接给当前已知列表，不再占线程
+                return json(&state.visible_peers());
+            }
             thread::sleep(std::time::Duration::from_millis(5500));
-            json(&state.visible_peers())
+            let peers = state.visible_peers();
+            *state
+                .discover_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some((now_ms(), peers.clone()));
+            *state
+                .discover_busy
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = false;
+            json(&peers)
         }
         // 目录浏览：管理页「浏览…」用，目录与文件分开列
         ("GET", "/api/fs") => {
@@ -989,8 +1089,12 @@ fn route(
                         cfg.queue_dir.clone(),
                         cfg.log_dir.clone(),
                     ];
+                    // 相对路径（如 README 里的 `tc daemon --config config.toml`）parent 是空串，
+                    // 而 `starts_with("")` 对任何路径都为真 —— 会把所有发送都判成敏感目录。
                     if let Some(parent) = state.config_path.parent() {
-                        d.push(parent.to_path_buf());
+                        if !parent.as_os_str().is_empty() {
+                            d.push(parent.to_path_buf());
+                        }
                     }
                     (cfg.browse_roots.clone(), d)
                 };
@@ -1001,7 +1105,12 @@ fn route(
                     .collect();
                 for p in &paths {
                     let canon = p.canonicalize().unwrap_or_else(|_| p.clone());
-                    if denied.iter().any(|d| canon.starts_with(d)) {
+                    // 双向判断：只挡「在敏感目录里」不够，发它的上级目录会把 identity.key、
+                    // manage.pwd、config.toml 一起递归打包出去。两个方向都算命中。
+                    if denied
+                        .iter()
+                        .any(|d| canon.starts_with(d) || d.starts_with(&canon))
+                    {
                         return (
                             403,
                             "text/plain",
@@ -1318,6 +1427,17 @@ fn route(
                 return (500, "text/plain", b"save failed".to_vec());
             }
             if let Some((from, to)) = mode_change {
+                // 热更新运行中的门禁：只改配置不重建 gate 的话，页面显示已切 closed、
+                // 实际接收仍按启动时的 open 放行（fail-open，等于安全开关空转）。
+                if let Some(gate) = state
+                    .gate
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .as_ref()
+                    .cloned()
+                {
+                    gate.set_mode(crate::session::TrustMode::parse(&to));
+                }
                 // open 等于临时放开落盘入口，必须留 warn 级日志，事后能查出谁在什么时候切的。
                 // 放在落盘成功之后：没写进磁盘的切换不该被记成「已发生」。
                 state.log(
@@ -1364,6 +1484,66 @@ mod tests {
         lim: &RateLimit,
     ) -> (u16, &'static str, Vec<u8>) {
         route(st, method, path, "", body, fp, lim)
+    }
+
+    /// 敏感目录的「父目录」也必须拒绝：只挡「在敏感目录里面」的话，发它的上级目录
+    /// 会把 identity.key / manage.pwd / config.toml 一起递归打包出去。
+    #[test]
+    fn send_rejects_parent_of_sensitive_dirs() {
+        let (mut st, lim) = fixture("send-parent");
+        // 把身份目录挪到 fixture 外面：这样「身份目录的上级」不是配置上级，
+        // 只能靠双向判断挡住
+        let outside = std::env::temp_dir().join(format!("tc-web-outside-{}", std::process::id()));
+        std::fs::create_dir_all(&outside.join("identity")).unwrap();
+        {
+            let mut cfg = st.config.lock().unwrap_or_else(|e| e.into_inner());
+            cfg.identity_dir = outside.join("identity");
+        }
+        std::fs::write(outside.join("identity").join("identity.key"), b"secret").unwrap();
+        // 直接发身份目录本身：原有 starts_with 分支就该拦
+        let body_self = format!(
+            r#"{{"to":"127.0.0.1:53318","paths":["{}"]}}"#,
+            outside.join("identity").display()
+        );
+        let (code, _, _) = call(
+            &st,
+            "POST",
+            "/api/send",
+            body_self.as_bytes(),
+            "fp-abc",
+            &lim,
+        );
+        assert_eq!(code, 403, "身份目录本身必须拒绝");
+        // 发它的上级：内容会被整棵递归打包出去，必须同样拒绝
+        let body_parent = format!(
+            r#"{{"to":"127.0.0.1:53318","paths":["{}"]}}"#,
+            outside.display()
+        );
+        let (code, _, _) = call(
+            &st,
+            "POST",
+            "/api/send",
+            body_parent.as_bytes(),
+            "fp-abc",
+            &lim,
+        );
+        assert_eq!(code, 403, "敏感目录的上级目录也必须拒绝");
+        let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    /// 写接口只接受 application/json：跨源页面发 text/plain 属于「简单请求」能绕过预检，
+    /// SameSite=Strict 挡不住「同站不同端口」的 NAS 场景。
+    #[test]
+    fn json_content_type_guard() {
+        let mut h = HashMap::new();
+        assert!(!json_content_type(&h), "没有 Content-Type 一律拒");
+        h.insert("content-type".into(), "text/plain".into());
+        assert!(!json_content_type(&h));
+        h.insert(
+            "content-type".into(),
+            "application/json; charset=utf-8".into(),
+        );
+        assert!(json_content_type(&h));
     }
 
     #[test]

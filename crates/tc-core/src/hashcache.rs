@@ -105,7 +105,9 @@ impl HashCache {
         };
         if let Some(sink) = st.sink.as_mut() {
             // 追加失败就放弃落盘：内存里仍然有效，本次会话还能命中，下次重算而已
-            if writeln!(sink, "{line}").is_err() {
+            // 正文与换行拼成一个缓冲区一次 write_all：writeln! 拆两次 write，
+            // 与 CLI 接收进程并发追加时会交错出坏行（下次加载跳过，缓存白丢）。
+            if sink.write_all(format!("{line}\n").as_bytes()).is_err() {
                 st.sink = None;
             } else {
                 st.lines += 1;

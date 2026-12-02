@@ -115,16 +115,20 @@ impl Identity {
 
     pub fn parse_fingerprint(text: &str) -> io::Result<[u8; 32]> {
         let s = text.trim().to_ascii_lowercase();
-        if s.len() != 64 {
+        // 先按字节校验：只判 len()==64 不够——64 字节的非 ASCII 串（如 21 个汉字 + 1 个字母）
+        // 后面按 &s[i*2..i*2+2] 切片会落在字符中间，直接 panic。指纹是网络输入，必须挡住。
+        if s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "fingerprint must be 64 hex characters",
             ));
         }
         let mut out = [0u8; 32];
-        for i in 0..32 {
-            out[i] = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16)
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.to_string()))?;
+        for (i, chunk) in s.as_bytes().chunks(2).enumerate() {
+            // 上面已保证全是 ASCII 十六进制字符，这里按字节算，不再依赖字符边界
+            let hi = (chunk[0] as char).to_digit(16).unwrap_or(0) as u8;
+            let lo = (chunk[1] as char).to_digit(16).unwrap_or(0) as u8;
+            out[i] = (hi << 4) | lo;
         }
         Ok(out)
     }
@@ -319,6 +323,15 @@ impl ServerCertVerifier for PinVerifier {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 64 字节但非 ASCII（21 个汉字 + 1 个字母）的指纹必须报「格式不对」，
+    /// 不能 panic：以前只判 len()==64 就按字节切片，会落在字符中间直接崩线程。
+    #[test]
+    fn fingerprint_rejects_non_ascii_64_bytes() {
+        let bad = "中".repeat(21) + "a";
+        assert_eq!(bad.len(), 64, "构造 64 字节的非 ASCII 串");
+        assert!(Identity::parse_fingerprint(&bad).is_err());
+    }
 
     #[test]
     fn fingerprint_roundtrip() {

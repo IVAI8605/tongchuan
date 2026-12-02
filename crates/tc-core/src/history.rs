@@ -85,6 +85,16 @@ fn platform_default() -> Option<PathBuf> {
 pub fn record(dir: &Path, rec: &SendRecord) -> io::Result<PathBuf> {
     fs::create_dir_all(dir)?;
     let path = dir.join(FILE_NAME);
+    // 上一行若在 write 中途被杀而撕裂（尾字节不是 \n），先补一个换行：
+    // 否则这条新记录会接在半行后面，读侧把「半行+新记录」当一行解析，两条一起丢。
+    if let Ok(existing) = fs::read(&path) {
+        if !existing.is_empty() && *existing.last().unwrap() != b'\n' {
+            // 补换行是尽力而为：补不动（文件被占用）也不能让整条历史记录写失败
+            if let Ok(mut f) = OpenOptions::new().append(true).open(&path) {
+                let _ = f.write_all(b"\n");
+            }
+        }
+    }
     let mut f = OpenOptions::new().create(true).append(true).open(&path)?;
     let line = serde_json::to_string(rec).map_err(|e| io::Error::other(e.to_string()))?;
     // 一次 write_all 落整行：writeln! 的正文+\n 两次 write 会与同时写的进程交错

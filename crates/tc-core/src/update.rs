@@ -365,6 +365,11 @@ fn safe_file_name(name: &str) -> Option<String> {
     if base.is_empty() || base == "." || base == ".." || base.contains('\0') {
         return None;
     }
+    // 盘符相对名（`C:xxx-setup.exe`）必须拒：`PathBuf::push` 遇到带 prefix 的路径会
+    // 整个替换掉 base，最终落点跑到 updates 目录之外（相对于当前工作目录所在盘）。
+    if base.contains(':') {
+        return None;
+    }
     Some(base.to_string())
 }
 

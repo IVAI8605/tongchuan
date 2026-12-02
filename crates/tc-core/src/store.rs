@@ -225,6 +225,11 @@ impl PartFile {
                 map_usable = false;
             }
         }
+        // 不续传就把半成品截断到 0：块按绝对偏移写只覆盖 0..size，
+        // 旧 .tcpart 比本次声明更长时尾部旧内容会留下来，最终交付一个「偏长」的坏文件。
+        if received.is_empty() {
+            file.set_len(0)?;
+        }
         // 位图不可用时先重写头：否则新的追加行会接在 "DONE" 或旧块号后面，
         // 下次启动解析仍然失败，看起来像「每次都要重传」。
         // v0.22：单块小文件不续传，连位图都不建——位图只在多块续传时才有价值，
@@ -282,6 +287,12 @@ impl PartFile {
         remove_residue(part_path, "单块懒创建：上次留下的半成品");
         if let Some(parent) = part_path.parent() {
             fs::create_dir_all(parent)?;
+        }
+        // 0 字节文件没有任何块，write_block 永远不会被调用，也就永远走不到 ensure_file。
+        // 这里先把空的 .tcpart 建出来，否则 finalize 的 sync_before_finalize 按路径重开会 NotFound，
+        // 把整场接收判成失败（空文件很常见：.gitkeep、空占位文件）。
+        if entry.size == 0 {
+            File::create(part_path)?;
         }
         Ok(Self {
             path: part_path.to_path_buf(),
@@ -490,15 +501,31 @@ impl PartFile {
                     ));
                 }
             }
+            // 块哈希只覆盖 0..size，旧半成品多出来的尾巴不会进任何哈希；
+            // 这里补一次真实长度校验，避免把「内容对但偏长」的文件当成功交付。
+            let len = self.ensure_file()?.metadata()?.len();
+            if len != self.file_size {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("file size mismatch: got {len}, want {}", self.file_size),
+                ));
+            }
             return Ok(());
         }
         let file = self.ensure_file()?;
+        let len = file.metadata()?.len();
         file.seek(SeekFrom::Start(0))?;
         let (root, _) = hash_reader(file)?;
         if root != entry.blake3 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "root hash mismatch",
+            ));
+        }
+        if len != self.file_size {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("file size mismatch: got {len}, want {}", self.file_size),
             ));
         }
         // 走到这里说明 entry.block_hashes 为空（极老发送端），root 哈希已覆盖全部内容。
@@ -537,6 +564,17 @@ impl PartFile {
         Ok(())
     }
 
+    /// 目录项刷盘：`hard_link` / `rename` / `remove_file` 只保证名字在内存里换了，
+    /// 掉电后目录可能还没落盘——极端情况是「正式名没留下、.tcpart 却已删掉」，用户就丢件。
+    /// 改名/删源之后再刷一次父目录（best-effort；Windows 上 File::open 目录会失败，直接跳过）。
+    fn sync_parent_dir(path: &Path) {
+        if let Some(dir) = path.parent() {
+            if let Ok(d) = File::open(dir) {
+                let _ = d.sync_all();
+            }
+        }
+    }
+
     /// 校验通过后才改成正式文件名；同名时加 (n)，默认永不覆盖。
     ///
     /// 不覆盖必须由「落盘」本身保证，不能只靠先 `exists()` 再 `rename`：两个会话可能同时
@@ -552,6 +590,7 @@ impl PartFile {
                 Ok(()) => {
                     let _ = std::fs::remove_file(&self.path);
                     self.drop_map()?;
+                    Self::sync_parent_dir(&target);
                     return Ok(target);
                 }
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
@@ -562,6 +601,7 @@ impl PartFile {
                     // 跨设备/不支持硬链接：退回 rename。此路径有会话级声明兜底，且是少数情况。
                     fs::rename(&self.path, &target)?;
                     self.drop_map()?;
+                    Self::sync_parent_dir(&target);
                     return Ok(target);
                 }
             }
@@ -601,6 +641,7 @@ impl PartFile {
             fs::rename(&self.path, final_path)?;
         }
         self.drop_map()?;
+        Self::sync_parent_dir(final_path);
         Ok(final_path.to_path_buf())
     }
 
@@ -1235,5 +1276,47 @@ mod tests {
             .unwrap()
             .as_secs();
         assert_eq!(secs, 1_600_000_123, "mtime 应已写到落盘文件");
+    }
+    /// 0 字节文件没有块，prepare 阶段必须把空 .tcpart 建出来，否则 finalize 重开会 NotFound。
+    #[test]
+    fn empty_file_prepare_creates_part_and_finalizes() {
+        let dir = std::env::temp_dir().join(format!("tc-store-empty-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let part = dir.join("empty.txt.tcpart");
+        let entry = sample_entry(0);
+        let mut p = PartFile::prepare(&part, &entry).unwrap();
+        assert!(part.exists(), "0 字节文件必须在 prepare 阶段建出空 .tcpart");
+        assert!(p.complete());
+        p.close_handles();
+        let saved = p.finalize(&dir.join("empty.txt")).unwrap();
+        assert_eq!(fs::metadata(&saved).unwrap().len(), 0);
+        assert!(!part.exists(), "成功后不应残留 .tcpart");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// 旧 .tcpart 比本次声明更长时，不续传必须截断；否则正式文件会带着旧尾巴交付。
+    #[test]
+    fn stale_longer_part_is_truncated_before_rewrite() {
+        let dir = std::env::temp_dir().join(format!("tc-store-truncate-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let part = dir.join("a.bin.tcpart");
+        let size = BLOCK_SIZE as u64 * 2;
+        let entry = sample_entry(size);
+        fs::write(&part, vec![0xAAu8; (size + 100) as usize]).unwrap();
+        let mut p = PartFile::open(&part, &entry).unwrap();
+        assert_eq!(
+            fs::metadata(&part).unwrap().len(),
+            0,
+            "没有可续传位图时必须把旧半成品截断到 0"
+        );
+        p.write_block(0, &vec![7u8; BLOCK_SIZE]).unwrap();
+        p.write_block(1, &vec![7u8; BLOCK_SIZE]).unwrap();
+        p.verify(&entry).unwrap();
+        p.close_handles();
+        let saved = p.finalize(&dir.join("a.bin")).unwrap();
+        assert_eq!(fs::metadata(&saved).unwrap().len(), size);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

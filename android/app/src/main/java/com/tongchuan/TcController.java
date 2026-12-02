@@ -1208,7 +1208,9 @@ public class TcController {
                 summary = "已取消：已完成 " + okCount + "/" + targets.size() + " 台"
                         + (okCount > 0 ? "，" + totalFiles + " 个文件 / " + human(totalBytes) : "");
             } else if (targets.size() == 1) {
-                summary = lastText;
+                // 单目标也要把失败原因显示出来：以前这里直接用 lastText，
+                // 而「发送服务起不来」这条路径从不赋值 lastText，界面就成了空白。
+                summary = failures.isEmpty() ? lastText : String.join("\n", failures);
             } else if (failures.isEmpty()) {
                 summary = "全部完成：" + okCount + " 台，" + totalFiles + " 个文件，"
                         + human(totalBytes);
@@ -1395,6 +1397,11 @@ public class TcController {
         activity.getSharedPreferences(Dest.PREFS, Activity.MODE_PRIVATE)
                 .edit().putBoolean("security_enabled", enabled).apply();
         ui.setSecurityEnabled(enabled);
+        // v1.8.3：trust_mode 在服务启动时固化进原生运行时，只改偏好不重启的话，
+        // 设置页写着「未批准的电脑一律拒绝」、实际门还按旧模式开着（安全开关空转）。
+        if (ReceiverService.isRunning()) {
+            ReceiverService.restart(activity);
+        }
     }
 
     /** v1.6.3：截图自动发送开关。默认关；打开立即开始监听截图目录，关闭立即停止。 */

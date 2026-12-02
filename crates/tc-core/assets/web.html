@@ -262,7 +262,15 @@ function ts(v){var d=new Date(v*1000);return d.toLocaleString('zh-CN',{hour12:fa
 function api(url,opts){
   return fetch(url,opts).then(function(r){
     if(r.status===401){ location.reload(); throw new Error('unauthorized') }
-    if(!r.ok) throw new Error('HTTP '+r.status)
+    if(!r.ok){
+      // 服务端的拒绝原因（400 的 JSON error/reason、403 的纯文本）必须带到界面，
+      // 否则「路径不存在」「命中敏感目录」「被限流」全都只显示「请求失败」。
+      return r.text().then(function(t){
+        var msg='HTTP '+r.status
+        try{ var j=JSON.parse(t); msg=j.error||j.reason||msg }catch(e){ if(t&&t.length<200) msg=t.trim()||msg }
+        throw new Error(msg)
+      })
+    }
     return r
   })
 }
@@ -359,9 +367,11 @@ document.getElementById('save').addEventListener('click',function(){
 })
 // ---- 发送区（v0.10）：设备来自 /api/status，目录浏览走 /api/fs，进度轮询 /api/send/status ----
 var sendPeers=[],browseCur='',browseParent='',lastSend=null
-function loadTargets(){
+function loadTargets(keep){
   api('/api/status').then(function(r){return r.json()}).then(function(s){
-    var keep=document.getElementById('sendTarget').value
+    // 刷新前先记住当前选中的设备（按 value=下标 之外再按名字兜底）：
+    // 原来在替换 innerHTML 之后才读 value，永远是空串，刷一次就退回第一台，容易发错人。
+    if(typeof keep!=='string') keep=document.getElementById('sendTarget').value
     sendPeers=s.peers||[]
     var el=document.getElementById('sendTarget')
     if(!sendPeers.length){el.innerHTML='<option value="">（未发现设备，点「刷新设备」）</option>';return}
@@ -507,6 +517,8 @@ function sendStatus(){
 }
 document.getElementById('sendReload').addEventListener('click',function(){
   var el=document.getElementById('sendTarget')
+  // 先把当前选择存下来：替换成占位项之后 value 就没了，刷新完必须能还原
+  var keepSel=el.value
   // 先给即时反馈：发现要等一个广播周期，没有提示会像按钮坏了（v0.13.1 修）
   el.innerHTML='<option value="">正在发现设备（最多 6 秒）…</option>'
   fill('sendMsg','正在监听局域网内的设备公告…')
@@ -516,8 +528,8 @@ document.getElementById('sendReload').addEventListener('click',function(){
     }else{
       fill('sendMsg','发现 '+list.length+' 台设备')
     }
-    loadTargets()
-  }).catch(function(){fill('sendMsg','发现请求失败');loadTargets()})
+    loadTargets(keepSel)
+  }).catch(function(){fill('sendMsg','发现请求失败');loadTargets(keepSel)})
 })
 document.getElementById('sendBrowse').addEventListener('click',function(){
   browse(document.getElementById('sendPath').value.trim())

@@ -332,10 +332,20 @@ pub fn update_open(app: AppHandle, url: String) {
         );
         return;
     }
-    // `cmd /C start` 是 Windows 上最稳的「用默认浏览器打开」；URL 整体加引号，
-    // 避免 123 网盘/发布页链接里的 `&` 被 cmd 当命令分隔符。
-    let _ = Command::new("cmd")
-        .args(["/C", "start", "", &url])
+    // 不能用 `cmd /C start <url>`：Rust 只在参数含空格/引号时才加引号，普通 URL 会原样
+    // 进 cmd 命令行，`& | < > ^ %VAR%` 都会被 cmd 解释成命令分隔/变量展开 —— URL 来自
+    // Release 正文（mirror_from_notes），等于把「更新元数据被改」升级成任意命令执行。
+    // 改成 rundll32 直接把 URL 交给协议处理器：不经过 shell，没有二次解析。
+    // 另外仍先挡掉明显不该出现在 URL 里的字符，避免参数被拆分。
+    if url.chars().any(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '&' | '|' | '<' | '>' | '^' | '%' | '`')) {
+        let _ = app.emit(
+            "update-error",
+            json!({ "message": "链接含不安全字符，已取消打开" }),
+        );
+        return;
+    }
+    let _ = Command::new("rundll32")
+        .args(["url.dll,FileProtocolHandler", &url])
         .creation_flags(CREATE_NO_WINDOW)
         .status();
 }

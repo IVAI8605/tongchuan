@@ -38,7 +38,14 @@ pub fn save(dir: &Path, task: &QueuedTask) -> io::Result<PathBuf> {
     // 原子落盘：先写临时文件再 rename。直接 fs::write 时若掉电/被杀会留半截 JSON，
     // pending() 会把它当损坏任务静默跳过——用户以为已入队、稍后会自动补发，实际永远不会补发。
     let tmp = dir.join(format!(".{}.json.tmp-{}", task.id, std::process::id()));
-    fs::write(&tmp, &body)?;
+    {
+        use std::io::Write;
+        let mut f = fs::File::create(&tmp)?;
+        f.write_all(&body)?;
+        // rename 只保证名字换了；掉电时 tmp 内容可能还没落盘，会留下空/半截任务文件，
+        // pending() 把它当损坏静默跳过 —— 用户以为已入队，实际永远不补发。
+        f.sync_all()?;
+    }
     // 队列文件可能含 pair_code（临时配对凭据），别用默认 0644。收紧到 0600（仅属主可读写）。
     #[cfg(unix)]
     {
