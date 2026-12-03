@@ -4,6 +4,9 @@
 #   - 平台语义类 bug（Windows 只读句柄 fsync）在 Linux 门禁机上跑测试根本复现不了；
 #   - 测试数据转义、地址只取第一条这类问题，正常路径测试也照样绿。
 # 每类都带 --self-test：先造一个反例证明检测确实会报，再造一个正例证明不误报。
+# A–E（早期）：Windows 只读句柄、TOML 转义路径、域名只取第一条地址、try_lock 中毒、
+# F–M（2026-12-03 七轮巡检沉淀）：shell 调用顺序、限流 key 含端口、比较早于限速、
+# lossy 长度当偏移、截断只判变短、hash_cache 强开、读超时 None、Cookie 缺属性。
 #
 # 用法：bash scripts/check-regression-types.sh              # 扫当前仓库（0 = 干净）
 #       bash scripts/check-regression-types.sh --self-test  # 自测
@@ -97,6 +100,149 @@ check_lock_poison_as_busy() {
   ' "$1"
 }
 
+# ---- F 类：shell 顶层代码在函数定义之前调用它 ----
+# 真实事故（v1.8.5 修的 H1）：fpk/cmd/main.sh 的 backup_cfg 定义在 103 行，
+# 三个迁移块在 117/123/129 行就调用了它 —— bash 顺序执行、不预定义后文函数，
+# 结果「改配置前备份」全部 command not found，等于没备份。
+# 函数体内的互调/递归是合法的（等所有定义加载完才执行），只查顶层调用；
+# 注释和函数定义行不算调用。
+check_shell_call_before_def() {
+  awk '
+  FNR==NR {
+    if ($0 ~ /^[a-zA-Z_][a-zA-Z0-9_]*[[:space:]]*\([[:space:]]*\)[[:space:]]*\{?/) {
+      n=$0; sub(/[[:space:]]*\(.*/, "", n); def[n]=FNR
+    }
+    next
+  }
+  /^[[:space:]]*#/ { next }
+  /^[a-zA-Z_][a-zA-Z0-9_]*[[:space:]]*\([[:space:]]*\)[[:space:]]*\{/ {
+    depth=1
+    if ($0 ~ /\}[[:space:]]*$/) depth=0
+    next
+  }
+  depth>0 {
+    o=gsub(/\{/,"{"); c=gsub(/\}/,"}")
+    depth+=o-c
+    if (depth<0) depth=0
+    next
+  }
+  {
+    for (n in def) {
+      if (FNR>=def[n]) continue
+      if ($0 ~ ("(^|[^A-Za-z0-9_])" n "([^A-Za-z0-9_]|$)")) {
+        printf "%s:%d: 顶层在定义(行%d)之前调用函数 %s（bash 顺序执行，会 command not found）\n", FILENAME, FNR, def[n], n
+        break
+      }
+    }
+  }
+  ' "$1" "$1"
+}
+
+# ---- G 类：限流 key 直接用 peer 原串（IP:端口）----
+# 真实事故（v1.8.7 修的 H1）：桶键用 SocketAddr::to_string()="1.2.3.4:54321"，
+# 攻击者每开一条连接换一个源端口就换一个桶，6 位静态配对码可在线穷举。
+# 正确写法必须经归一化（pair_bucket_key / .ip() / split）。
+check_rate_key_includes_port() {
+  awk '
+  /^[[:space:]]*(pub[[:space:]]+)?fn[[:space:]]/ { next }
+  /let[[:space:]]+key[[:space:]]*=[[:space:]]*peer/ {
+    if ($0 !~ /bucket_key|\.ip\(\)|rsplit_once|split/)
+      printf "%s:%d: 限流 key 直接用 peer 原串（含端口，换端口即绕过）\n", FILENAME, NR
+    next
+  }
+  /let[[:space:]]+key[[:space:]]*=[[:space:]]*.*peer\.unwrap_or/ {
+    if ($0 !~ /bucket_key|\.ip\(\)/)
+      printf "%s:%d: 限流 key 用 peer.unwrap_or 原串（含端口）\n", FILENAME, NR
+  }
+  ' "$1"
+}
+
+# ---- H 类：配对码比较早于限速 ----
+# 真实事故（v1.8.6 修的 H2）：先 ct_eq 再判失败计数，错码只是换个文案，
+# 每次连接仍然比较一次，速率没被限制。必须「先限速，再比较」。
+check_throttle_after_compare() {
+  awk '
+  /^[[:space:]]*\/\// { next }
+  /^[[:space:]]*(pub[[:space:]]+)?fn[[:space:]]/ { next }
+  /let[[:space:]]+pair_ok/ || /ct_eq[[:space:]]*\(/ { if (!cmp) cmp=NR }
+  /pair_throttled[[:space:]]*\(/ || /fail_limited[[:space:]]*\(/ || /\.throttled[[:space:]]*\(/ {
+    if (!thr) thr=NR
+  }
+  END {
+    if (cmp && thr && cmp < thr)
+      printf "%s:%d: 配对码比较(行%d)早于限速(行%d)，限速挡不住穷举\n", FILENAME, cmp, cmp, thr
+  }
+  ' "$1"
+}
+
+# ---- I 类：把 from_utf8_lossy 结果的长度当文件偏移 ----
+# 真实事故（v1.8.8 修的中危）：非法 UTF-8 被替换成 3 字节 U+FFFD，
+# 按 lossy 字符串的 .len() 推进 offset 会越过真实 EOF，之后追加的事件全被跳过。
+# 只盯「lossy 结果变量本身的 .len()」；对原始 buf 取 len() 是正确写法。
+check_lossy_len_as_offset() {
+  awk '
+  /^[[:space:]]*\/\// { next }
+  /String::from_utf8_lossy/ {
+    # 链式写法只有在最外层右括号之后紧跟 .len() 才算；参数里嵌套的
+    # `from_utf8_lossy(&chunk[..chunk.len()-1])` 那个 .len() 是 chunk 的，不是结果的。
+    lastparen=0
+    for (i=1;i<=length($0);i++) if (substr($0,i,1)==")") lastparen=i
+    pos=index($0,".len")
+    if (pos>0 && pos>lastparen && $0 ~ /\.len[[:space:]]*\(/) {
+      printf "%s:%d: from_utf8_lossy 结果链式取 .len() 当字节长度（U+FFFD 会撑大）\n", FILENAME, NR
+      next
+    }
+    nm=""
+    if (match($0,/let[[:space:]]+[A-Za-z_][A-Za-z0-9_]*[[:space:]]*=/)) {
+      s=substr($0,RSTART,RLENGTH); sub(/^let[[:space:]]+/,"",s); sub(/[[:space:]]*=$/,"",s); nm=s
+    }
+    start=NR; buf=$0; left=6; next
+  }
+  start {
+    buf=buf"\n"$0; left--
+    if (nm!="" && buf ~ (nm "\\.len[[:space:]]*\\(")) {
+      printf "%s:%d: lossy 结果 %s 的 .len() 被当字节长度（U+FFFD 会撑大）\n", FILENAME, start, nm
+      start=0; next
+    }
+    if (left<=0) start=0
+  }
+  ' "$1"
+}
+
+# ---- J 类：截断检测只判「变短」，漏判等长覆盖 ----
+# 真实事故（v1.8.8）：if len < offset 只在文件变短时重建，
+# 外部等长重写（编辑器、恢复备份）时前缀事件全部不生效。
+check_truncation_only_shrink() {
+  grep -nE 'if[[:space:]]+len[[:space:]]*<[[:space:]]*[A-Za-z_][A-Za-z0-9_]*\.offset' "$1" 2>/dev/null \
+    | grep -vE '^[[:space:]]*[0-9]+:[[:space:]]*//' | sed "s|^|$1:|"
+}
+
+# ---- K 类：fpk 脚本硬编码 hash_cache = true ----
+# 真实事故：hash_cache 靠「路径+大小+秒级 mtime」采信指纹，会把改过内容的文件
+# 当成没变、跳过传输却仍报 verdict=OK（静默漏传）。默认是 false，脚本不许强开。
+check_hash_cache_forced() {
+  # 只查真正的配置片段赋值（行首），不查注释里的说明；脚本自身的字面量在缩进后，也不算
+  grep -nE '^[[:space:]]*hash_cache[[:space:]]*=[[:space:]]*true' "$1" 2>/dev/null | sed "s|^|$1:|"
+}
+
+# ---- L 类：数据连接 set_read_timeout(None) ----
+# 真实事故（v1.8.5 修的中危）：取消读超时后，对端连上不发数据（不发 RST），
+# read_frame 永久阻塞、占死一个会话名额，任何同网段设备都能做到。
+check_read_timeout_none() {
+  grep -nE '\.set_read_timeout[[:space:]]*\([[:space:]]*None[[:space:]]*\)' "$1" 2>/dev/null \
+    | grep -vE '^[[:space:]]*[0-9]+:[[:space:]]*//' | sed "s|^|$1:|"
+}
+
+# ---- M 类：会话 Cookie 缺 HttpOnly / SameSite ----
+# 真实事故（v1.8.3）：Cookie 没属性，同站不同端口的应用可借管理员浏览器发写请求。
+check_cookie_flags() {
+  grep -nF 'format!("manage_session={sid}' "$1" 2>/dev/null | while IFS= read -r line; do
+    if ! echo "$line" | grep -q 'HttpOnly' || ! echo "$line" | grep -q 'SameSite'; then
+      printf '%s:%s: 会话 Cookie 缺 HttpOnly/SameSite\n' "$1" "${line%%:*}"
+    fi
+  done
+}
+
 scan_repo() {
   local hits=""
   # 同 check-private-keys：git 不可用或索引为空时不能返回「干净」
@@ -109,7 +255,21 @@ scan_repo() {
     hits+=$(check_toml_escaped_path "$f")
     hits+=$(check_single_address_only "$f")
     hits+=$(check_lock_poison_as_busy "$f")
+    hits+=$(check_rate_key_includes_port "$f")
+    hits+=$(check_throttle_after_compare "$f")
+    hits+=$(check_lossy_len_as_offset "$f")
+    hits+=$(check_truncation_only_shrink "$f")
+    hits+=$(check_read_timeout_none "$f")
+    hits+=$(check_cookie_flags "$f")
   done < <(git ls-files '*.rs')
+  # fpk/cmd 的 shell 脚本：函数定义顺序 + hash_cache 强开（Linux 上跑测试挡不住）
+  while IFS= read -r f; do
+    hits+=$(check_shell_call_before_def "$f")
+  done < <(git ls-files '*.sh')
+  # hash_cache 只写在 fpk/cmd 的配置片段里，且检查脚本自身带自测字面量，限定路径避免自扫
+  while IFS= read -r f; do
+    hits+=$(check_hash_cache_forced "$f")
+  done < <(git ls-files 'fpk/cmd/*.sh')
   # .ps1 里也会拼 TOML（verify.ps1 的 daemon 配置），双引号路径同样会踩转义坑
   while IFS= read -r f; do
     hits+=$(grep -nE 'destination[[:space:]]*=[[:space:]]*"' "$f" 2>/dev/null | sed "s|^|$f:|")
@@ -190,6 +350,91 @@ fn e(f: &std::fs::File) -> bool {
 }
 EOF
 
+  # F 反例：顶层先调用后定义
+  cat > "$tmp/bad_f.sh" <<'EOF'
+#!/bin/bash
+backup_cfg
+backup_cfg() { echo backup; }
+EOF
+  cat > "$tmp/good_f.sh" <<'EOF'
+#!/bin/bash
+backup_cfg() { echo backup; }
+helper() { backup_cfg; }
+backup_cfg
+EOF
+  # G 反例 / 正例：限流 key
+  cat > "$tmp/bad_g.rs" <<'EOF'
+fn g(peer: Option<&str>) -> String {
+    let key = peer.unwrap_or("unknown").to_string();
+    key
+}
+EOF
+  cat > "$tmp/good_g.rs" <<'EOF'
+fn g(peer: Option<&str>) -> String {
+    let key = Self::pair_bucket_key(peer);
+    key
+}
+EOF
+  # H 反例 / 正例：比较与限速顺序
+  cat > "$tmp/bad_h.rs" <<'EOF'
+fn h(expected: &str, got: &str) {
+    let pair_ok = ct_eq(expected.as_bytes(), got.as_bytes());
+    if !pair_ok && self.pair_throttled(peer) { return; }
+}
+EOF
+  cat > "$tmp/good_h.rs" <<'EOF'
+fn h(expected: &str, got: &str) {
+    if self.pair_throttled(peer) { return; }
+    let pair_ok = ct_eq(expected.as_bytes(), got.as_bytes());
+}
+EOF
+  # I 反例 / 正例：lossy 长度
+  cat > "$tmp/bad_i.rs" <<'EOF'
+fn i(buf: &[u8], offset: &mut u64) {
+    let text = String::from_utf8_lossy(buf);
+    *offset += text.len() as u64;
+}
+EOF
+  cat > "$tmp/good_i.rs" <<'EOF'
+fn i(buf: &[u8], offset: &mut u64) {
+    let text = String::from_utf8_lossy(buf);
+    let _ = text;
+    *offset += buf.len() as u64;
+}
+EOF
+  # J 反例 / 正例：截断检测
+  cat > "$tmp/bad_j.rs" <<'EOF'
+fn j(len: u64, offset: u64) {
+    if len < g.offset { rebuild(); }
+}
+EOF
+  cat > "$tmp/good_j.rs" <<'EOF'
+fn j(len: u64, offset: u64) {
+    if len <= g.offset && g.offset > 0 { rebuild(); }
+}
+EOF
+  # K 反例 / 正例：hash_cache 强开
+  cat > "$tmp/bad_k.sh" <<'EOF'
+hash_cache = true
+EOF
+  cat > "$tmp/good_k.sh" <<'EOF'
+hash_cache = false
+EOF
+  # L 反例 / 正例：读超时 None
+  cat > "$tmp/bad_l.rs" <<'EOF'
+fn l(s: &mut TcpStream) { s.set_read_timeout(None).unwrap(); }
+EOF
+  cat > "$tmp/good_l.rs" <<'EOF'
+fn l(s: &mut TcpStream) { s.set_read_timeout(Some(Duration::from_secs(600))).unwrap(); }
+EOF
+  # M 反例 / 正例：Cookie 缺属性
+  cat > "$tmp/bad_m.rs" <<'EOF'
+fn m(sid: &str) { let cookie = format!("manage_session={sid}; Path=/"); }
+EOF
+  cat > "$tmp/good_m.rs" <<'EOF'
+fn m(sid: &str) { let cookie = format!("manage_session={sid}; Path=/; HttpOnly; SameSite=Strict"); }
+EOF
+
   local out rc=0
   out=$(check_win_readonly_handle "$tmp/bad_a.rs"); [ -n "$out" ] || { echo "SELFTEST FAIL A(bad) 未命中"; rc=1; }
   out=$(check_win_readonly_handle "$tmp/good_a.rs"); [ -z "$out" ] || { echo "SELFTEST FAIL A(good) 误报"; rc=1; }
@@ -200,6 +445,22 @@ EOF
   out=$(check_lock_poison_as_busy "$tmp/bad_e.rs"); [ -n "$out" ] || { echo "SELFTEST FAIL E(bad) 未命中"; rc=1; }
   out=$(check_lock_poison_as_busy "$tmp/good_e1.rs"); [ -z "$out" ] || { echo "SELFTEST FAIL E(good1) 误报"; rc=1; }
   out=$(check_lock_poison_as_busy "$tmp/good_e2.rs"); [ -z "$out" ] || { echo "SELFTEST FAIL E(good2) 误报"; rc=1; }
+  out=$(check_shell_call_before_def "$tmp/bad_f.sh"); [ -n "$out" ] || { echo "SELFTEST FAIL F(bad) 未命中"; rc=1; }
+  out=$(check_shell_call_before_def "$tmp/good_f.sh"); [ -z "$out" ] || { echo "SELFTEST FAIL F(good) 误报"; rc=1; }
+  out=$(check_rate_key_includes_port "$tmp/bad_g.rs"); [ -n "$out" ] || { echo "SELFTEST FAIL G(bad) 未命中"; rc=1; }
+  out=$(check_rate_key_includes_port "$tmp/good_g.rs"); [ -z "$out" ] || { echo "SELFTEST FAIL G(good) 误报"; rc=1; }
+  out=$(check_throttle_after_compare "$tmp/bad_h.rs"); [ -n "$out" ] || { echo "SELFTEST FAIL H(bad) 未命中"; rc=1; }
+  out=$(check_throttle_after_compare "$tmp/good_h.rs"); [ -z "$out" ] || { echo "SELFTEST FAIL H(good) 误报"; rc=1; }
+  out=$(check_lossy_len_as_offset "$tmp/bad_i.rs"); [ -n "$out" ] || { echo "SELFTEST FAIL I(bad) 未命中"; rc=1; }
+  out=$(check_lossy_len_as_offset "$tmp/good_i.rs"); [ -z "$out" ] || { echo "SELFTEST FAIL I(good) 误报"; rc=1; }
+  out=$(check_truncation_only_shrink "$tmp/bad_j.rs"); [ -n "$out" ] || { echo "SELFTEST FAIL J(bad) 未命中"; rc=1; }
+  out=$(check_truncation_only_shrink "$tmp/good_j.rs"); [ -z "$out" ] || { echo "SELFTEST FAIL J(good) 误报"; rc=1; }
+  out=$(check_hash_cache_forced "$tmp/bad_k.sh"); [ -n "$out" ] || { echo "SELFTEST FAIL K(bad) 未命中"; rc=1; }
+  out=$(check_hash_cache_forced "$tmp/good_k.sh"); [ -z "$out" ] || { echo "SELFTEST FAIL K(good) 误报"; rc=1; }
+  out=$(check_read_timeout_none "$tmp/bad_l.rs"); [ -n "$out" ] || { echo "SELFTEST FAIL L(bad) 未命中"; rc=1; }
+  out=$(check_read_timeout_none "$tmp/good_l.rs"); [ -z "$out" ] || { echo "SELFTEST FAIL L(good) 误报"; rc=1; }
+  out=$(check_cookie_flags "$tmp/bad_m.rs"); [ -n "$out" ] || { echo "SELFTEST FAIL M(bad) 未命中"; rc=1; }
+  out=$(check_cookie_flags "$tmp/good_m.rs"); [ -z "$out" ] || { echo "SELFTEST FAIL M(good) 误报"; rc=1; }
   [ "$rc" -eq 0 ] && echo "SELFTEST PASS"
   return "$rc"
 }

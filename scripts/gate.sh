@@ -76,14 +76,15 @@ else
   echo "SKIP  JNI 一致性（找不到 $jni_rs 或 $jni_java）"
 fi
 
-echo "== 4d/7 回归类型静态检查 =="
-# 四类「Linux 上跑测试挡不住」的写法：只读句柄做写权限调用（Windows 语义）、
-# 测试数据里 TOML 双引号包 Windows 路径、域名解析只取第一条地址、
-# try_lock 的 Err 一把 map_err（把锁中毒当「忙」，永久拒绝服务）。
-# 脚本自带 --self-test，先证明检测能报反例、不误报正例，再扫仓库。
+echo "== 4d/7 回归类型静态检查（12 类）=="
+# A–E：只读句柄写权限、TOML 转义路径、域名只取第一条地址、try_lock 中毒当忙、安卓单测。
+# F–M（2026-12-03 全项目巡检七轮补充）：shell 函数先调用后定义、限流 key 含端口、
+# 配对码比较早于限速、lossy 长度当偏移、截断只判变短、hash_cache 强开、
+# 数据连接读超时 None、Cookie 缺 HttpOnly/SameSite。
+# 脚本自带 --self-test（每类一个反例 + 一个正例），先证明检测有效、不误报，再扫仓库。
 if bash scripts/check-regression-types.sh >/tmp/tc_reg.$$ 2>&1; then
   if bash scripts/check-regression-types.sh --self-test >/tmp/tc_reg_self.$$ 2>&1; then
-    ok "四类静态回归检查（含自测）"
+    ok "12 类静态回归检查（含每类自测）"
   else
     bad "静态回归检查自测失败"; sed -n '1,20p' /tmp/tc_reg_self.$$
   fi
