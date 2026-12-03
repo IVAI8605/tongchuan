@@ -3,6 +3,22 @@
 > 面向使用者的变更记录。时间用 24 小时制、精确到分钟，同一版本只保留一条。
 > 早期开发历史与逐次验证台账保留在私有归档仓库，本文件只保留结论性内容。
 
+## v1.8.10 — 2026-12-03
+
+> 桌面壳补验证：NAS 上装了 `x86_64-pc-windows-gnu` target，对 `windows-gui/src-tauri`
+> 做了交叉 `cargo check --all-targets` 与 `clippy --all-targets -D warnings`，**全部通过**
+> （资源编译器 windres 在 NAS 上没有，用桩替代——cargo check 不链接，产物无人使用；
+> 真正的 Windows 构建与 NSIS 打包仍需构建机）。此前桌面壳一直没有编译验证手段。
+
+### 修复
+
+- `stop_daemon` 的 `if let Some(mut c) = c.as_mut()` 多余可变（clippy 发现）：
+  改成先把 child 从锁里取出再操作，锁在 `let` 结束即释放，顺手把注释写清楚。
+
+### 测试
+
+- 桌面壳 6 项单测随 `--all-targets` 一起类型检查通过；运行需在 Windows 上执行。
+
 ## v1.8.9 — 2026-12-03
 
 > 全项目巡检第七轮（终止判定）：**本轮没有发现 medium 及以上问题**，巡检循环到此结束。

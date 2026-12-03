@@ -678,13 +678,13 @@ fn report_start_error(app: &tauri::AppHandle, err: &str) {
 }
 
 fn stop_daemon(d: &Daemon) {
-    let mut c = d.child.lock().unwrap().take();
-    if let Some(mut c) = c.as_mut() {
+    // 先把 child 从锁里取出来再操作：锁在 `let` 语句结束就释放，
+    // 后面的等待/杀进程不会再挡住「重启接收」的调用方。
+    let taken = d.child.lock().unwrap().take();
+    if let Some(mut handle) = taken {
         // 先尝试优雅关闭（taskkill 不带 /F 发关闭请求，daemon 有机会 flush 历史/队列），
         // 最多等 0.5s 再强杀。原先直接 kill 可能在写 JSONL 中途切断，留下半截记录。
-        // 注意：sleep 必须在释放 child 锁之后——持锁睡 0.5s 会让重启接收的调用方一起卡住。
-        let pid = c.id().to_string();
-        let handle = c;
+        let pid = handle.id().to_string();
         let _ = Command::new("taskkill")
             .args(["/PID", &pid])
             .creation_flags(CREATE_NO_WINDOW)
