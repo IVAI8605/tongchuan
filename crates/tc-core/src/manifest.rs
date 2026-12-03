@@ -441,20 +441,20 @@ fn collect(
         let rel_text = child_rel.to_string_lossy().replace('\\', "/");
         #[cfg(not(windows))]
         let rel_text = child_rel.to_string_lossy().to_string();
-        let kind = entry.file_type()?;
+        let meta = entry.metadata()?;
         // Windows 的目录联接（mklink /J）不是符号链接、is_dir() 又为 true，不排除就会
         // 把用户没选中的目录（甚至整盘）递归进清单，成环时还会一路扫到路径过长。
         // 跳过必须留痕：否则用户以为整棵树都发了，实际少了一整棵子树。
         // 用计数而不是每个打一行：node_modules 这类树会有成百上千个链接，逐条打印会刷屏，
         // Windows 右键入口还会把整屏 WARN 塞进错误弹窗。
-        if skip_reparse_point(&kind) {
+        if skip_reparse_point(&meta) {
             *skipped_links += 1;
             continue;
         }
-        if kind.is_dir() {
+        if meta.is_dir() {
             dirs.push(rel_text);
             collect(root, &child_rel, depth + 1, dirs, out, skipped_links)?;
-        } else if kind.is_file() {
+        } else if meta.is_file() {
             // 符号链接等其它类型直接跳过，避免接收端跟随链接写到目标目录之外
             out.push((rel_text, entry.path()));
         }
@@ -474,15 +474,20 @@ fn file_mode(_meta: &fs::Metadata) -> u32 {
 }
 
 /// 符号链接与 Windows 目录联接一律不进清单：既防路径穿越，也防把没选中的目录递归发出去。
-fn skip_reparse_point(kind: &std::fs::FileType) -> bool {
+///
+/// 注意：不要用 `FileTypeExt::is_junction()` —— 它至今是 unstable（`windows_file_type_ext`），
+/// 在稳定版 rustc（实测 1.100）上编译不过；`cargo check` 交叉编译走缓存还会掩盖这个错误。
+/// 稳定做法：Windows 上符号链接与 junction 都带 FILE_ATTRIBUTE_REPARSE_POINT 位，一并跳过。
+fn skip_reparse_point(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
-        use std::os::windows::fs::FileTypeExt;
-        kind.is_symlink() || kind.is_junction()
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
     }
     #[cfg(not(windows))]
     {
-        kind.is_symlink()
+        meta.file_type().is_symlink()
     }
 }
 
