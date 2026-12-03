@@ -195,11 +195,6 @@ impl TrustStore {
             prune_denied(&mut g, MAX_DENIED_IN_MEMORY);
             return Ok(());
         }
-        if !self.denied_global_allow() {
-            g.denied.insert(fp, ev);
-            prune_denied(&mut g, MAX_DENIED_IN_MEMORY);
-            return Ok(());
-        }
         // 文件总量闸：denied 是审计用的，不该无限增长把应用数据卷填满
         // （攻击者用 200 张证书每 5 分钟一刷，约 20 MB/天，且没有自然清理）。
         // 超过上限后只保留内存里的「待确认」，并告警一次。
@@ -215,6 +210,11 @@ impl TrustStore {
                     MAX_TRUST_FILE_BYTES / 1024 / 1024
                 );
             }
+            g.denied.insert(fp, ev);
+            prune_denied(&mut g, MAX_DENIED_IN_MEMORY);
+            return Ok(());
+        }
+        if !self.denied_global_allow() {
             g.denied.insert(fp, ev);
             prune_denied(&mut g, MAX_DENIED_IN_MEMORY);
             return Ok(());
@@ -336,8 +336,9 @@ impl TrustStore {
         if cur == g.stamp {
             return Ok(());
         }
+        // reload_incremental 自己会取一次 stamp 并写入 g.stamp；不要再用这里的旧 cur
+        // 覆盖（两次取戳之间有写入的话，会把 stamp 退回去，下次白白重读一遍）。
         reload_incremental(&self.path, g)?;
-        g.stamp = cur;
         Ok(())
     }
 }
@@ -360,8 +361,10 @@ fn reload_incremental(path: &Path, g: &mut Inner) -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => 0,
         Err(e) => return Err(e),
     };
-    if len < g.offset {
-        // 文件被截断/重写（手工清理、从备份恢复）：只能从头重建
+    // len < offset：被截断；len == offset：被等长覆盖/重写（外部编辑器、恢复备份）。
+    // 两种都不能再按偏移增量读，只能从头重建；否则等长覆盖时前缀事件全部不生效
+    // （例如用更长的备份恢复被清空的当前文件，旧信任会一直残留）。
+    if len <= g.offset && g.offset > 0 {
         g.offset = 0;
         g.peers.clear();
         g.denied.clear();
@@ -372,13 +375,19 @@ fn reload_incremental(path: &Path, g: &mut Inner) -> io::Result<()> {
         f.seek(SeekFrom::Start(g.offset))?;
         let mut buf = Vec::new();
         f.take(len - g.offset).read_to_end(&mut buf)?;
-        let text = String::from_utf8_lossy(&buf);
-        // 只消费到最后一个完整行：写入方可能正写到一半
-        let complete_len = text.rfind('\n').map(|i| i + 1).unwrap_or(0);
-        for line in text[..complete_len].lines() {
-            apply_line(g, line);
+        // 偏移必须按**原始字节**推进：文件里若有非法 UTF-8（历史被外部改坏），
+        // from_utf8_lossy 会把每个坏字节换成 3 字节的 U+FFFD，按 lossy 字符串长度累加
+        // 会让 offset 越过真实文件末尾，之后新追加的内容全部被跳过。
+        let mut consumed = 0u64;
+        for chunk in buf.split_inclusive(|b| *b == b'\n') {
+            if chunk.last() != Some(&b'\n') {
+                break; // 末尾半行：留给下一轮
+            }
+            let line = String::from_utf8_lossy(&chunk[..chunk.len() - 1]);
+            apply_line(g, line.trim_end_matches('\r'));
+            consumed += chunk.len() as u64;
         }
-        g.offset += complete_len as u64;
+        g.offset += consumed;
     }
     prune_denied(g, MAX_DENIED_IN_MEMORY);
     g.stamp = stamp;
@@ -719,6 +728,68 @@ mod tests {
         // 文件被截断：b 必须从头重建，而不是抱着旧 offset
         std::fs::write(dir.join(TRUST_FILE), b"").unwrap();
         assert!(!b.is_trusted(&fp).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    /// 文件里存在非法 UTF-8 字节时，增量重放的 offset 必须按原始字节推进：
+    /// 按 lossy 字符串长度累加会越过真实文件末尾，之后追加的事件全被跳过。
+    #[test]
+    fn incremental_replay_survives_non_utf8_bytes() {
+        let dir = std::env::temp_dir().join(format!("tc-trust-lossy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(TRUST_FILE);
+        let fp = format!("{:064x}", 9);
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"{\"op\":\"add\",\"fp\":\"\xff\xfe\"}\n");
+        bytes.extend_from_slice(
+            format!(
+                "{{\"op\":\"add\",\"fp\":\"{fp}\",\"alias\":\"x\",\"name\":\"n\",\"platform\":\"linux\",\"by\":\"manual\",\"ts\":1}}\n"
+            )
+            .as_bytes(),
+        );
+        std::fs::write(&path, &bytes).unwrap();
+        let a = TrustStore::new(&dir);
+        assert!(a.is_trusted(&fp).unwrap(), "坏字节之后的有效行必须被读到");
+        // 再追加一条撤销，offset 必须落在真实末尾（而不是被 lossy 撑大后跳过）
+        a.revoke(&fp, "manual", "test").unwrap();
+        assert!(!a.is_trusted(&fp).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    /// 等长覆盖（外部编辑器同长度重写、从备份恢复）：stamp 变了但长度没变，
+    /// 也必须从头重建，否则旧信任一直残留。
+    #[test]
+    fn equal_length_rewrite_triggers_full_rebuild() {
+        let dir = std::env::temp_dir().join(format!("tc-trust-eqlen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = TrustStore::new(&dir);
+        let fp = format!("{:064x}", 11);
+        a.approve(&fp, "x", "dev", "linux", "manual").unwrap();
+        assert!(a.is_trusted(&fp).unwrap());
+        // 用一条等长的事件行整份覆盖：把 add 换成同长度指纹的 denied（长度相同）
+        let path = dir.join(TRUST_FILE);
+        let orig_len = std::fs::metadata(&path).unwrap().len();
+        let fp2 = format!("{:064x}", 12);
+        let mut line = format!(
+            "{{\"op\":\"denied\",\"fp\":\"{fp2}\",\"alias\":\"\",\"name\":\"n\",\"platform\":\"l\",\"by\":\"g\",\"note\":\"\"}}"
+        );
+        // 补/截到与原文件等长（含换行）
+        let target = orig_len as usize - 1;
+        if line.len() < target {
+            line.push_str(&" ".repeat(target - line.len()));
+        }
+        line.truncate(target);
+        std::fs::write(&path, format!("{line}\n")).unwrap();
+        // 直接模拟「外部改文件后 stamp 变化」，不依赖 mtime 精度（部分文件系统只有秒级，
+        // 同一 tick 内重写检测不到，那是文件系统限制，不是被测的重建逻辑）。
+        {
+            let mut g = a.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.stamp = None;
+        }
+        assert!(
+            !a.is_trusted(&fp).unwrap(),
+            "等长覆盖后旧信任必须消失（需要从头重建）"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

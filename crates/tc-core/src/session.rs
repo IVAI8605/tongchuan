@@ -302,14 +302,22 @@ impl TrustGate {
         let Some(p) = peer else {
             return "unknown".to_string();
         };
-        // IPv6 是 "[::1]:1234"：去掉末尾的 ":port" 再去掉方括号
-        if let Some((host, _port)) = p.rsplit_once(':') {
-            host.trim_start_matches('[')
-                .trim_end_matches(']')
-                .to_string()
-        } else {
-            p.to_string()
+        // IPv6 是 "[::1]:1234"：取方括号里的地址
+        if let Some(close) = p.rfind(']') {
+            if p.starts_with('[') {
+                return p[1..close].to_string();
+            }
         }
+        // IPv4 是 "1.2.3.4:5678"：只有一个冒号时才按 host:port 切
+        if p.matches(':').count() == 1 {
+            if let Some((host, port)) = p.rsplit_once(':') {
+                if port.chars().all(|c| c.is_ascii_digit()) {
+                    return host.to_string();
+                }
+            }
+        }
+        // 裸 IPv6（无端口）或其它形态：原样返回（生产路径的 SocketAddr 一定带端口）
+        p.to_string()
     }
 
     /// 该来源 IP 在 60 秒窗口内是否已超过失败上限（只读，不改计数）。
@@ -3225,6 +3233,18 @@ mod tests {
             GateVerdict::Allow
         ));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 桶键只取 IP：IPv4/IPv6 带端口、IPv6 无端口、None 四种形态都要归一。
+    #[test]
+    fn pair_bucket_key_strips_port_only() {
+        assert_eq!(TrustGate::pair_bucket_key(Some("1.2.3.4:5678")), "1.2.3.4");
+        assert_eq!(TrustGate::pair_bucket_key(Some("[::1]:1234")), "::1");
+        assert_eq!(
+            TrustGate::pair_bucket_key(Some("[2001:db8::1]:443")),
+            "2001:db8::1"
+        );
+        assert_eq!(TrustGate::pair_bucket_key(None), "unknown");
     }
 
     /// 静态配对码限速必须按来源 IP 分桶：同一 IP 错 5 次后第 6 次直接被拦；
