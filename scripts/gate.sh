@@ -85,7 +85,7 @@ else
   echo "SKIP  JNI 一致性（找不到 $jni_rs 或 $jni_java）"
 fi
 
-echo "== 4d/7 回归类型静态检查（21 类）=="
+echo "== 4d/7 回归类型静态检查（22 类）=="
 # A–E：只读句柄写权限、TOML 转义路径、域名只取第一条地址、try_lock 中毒当忙、安卓单测。
 # F–M（2026-12-03 全项目巡检七轮补充）：shell 函数先调用后定义、限流 key 含端口、
 # 配对码比较早于限速、lossy 长度当偏移、截断只判变短、hash_cache 强开、
@@ -93,7 +93,7 @@ echo "== 4d/7 回归类型静态检查（21 类）=="
 # 脚本自带 --self-test（每类一个反例 + 一个正例），先证明检测有效、不误报，再扫仓库。
 if bash scripts/check-regression-types.sh >"$TMPDIR"/tc_reg.$$ 2>&1; then
   if bash scripts/check-regression-types.sh --self-test >"$TMPDIR"/tc_reg_self.$$ 2>&1; then
-    ok "21 类静态回归检查（含每类自测）"
+    ok "22 类静态回归检查（含每类自测）"
   else
     bad "静态回归检查自测失败"; sed -n '1,20p' "$TMPDIR"/tc_reg_self.$$
   fi

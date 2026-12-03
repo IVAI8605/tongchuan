@@ -370,6 +370,14 @@ add_hits() {
   done <<< "$out"
 }
 
+# ---- AC 类：/api/setup 只判 loopback 不判代理头（反代后外网可抢设管理密码）----
+check_setup_no_proxy_guard() {
+  if grep -q 'fn handle_setup' "$1" 2>/dev/null \
+    && ! grep -q 'x-forwarded-for' "$1" 2>/dev/null; then
+    echo "$1: handle_setup 未识别代理转发头（反向代理后 loopback 检查失效）"
+  fi
+}
+
 # ---- AB 类：gate.sh 自身语法必须过 bash -n ----
 # 真实事故（本轮）：JNI 检查的 awk 单引号块里混进一个英文单引号（<'local>），
 # shell 提前闭合引号导致 gate.sh 运行到一半 syntax error 退出（GATE_EXIT=2），
@@ -748,6 +756,18 @@ EOF
   out=$(check_screenshot_seen "$tmp/bad_z.java"); [ -n "$out" ] || { echo "SELFTEST FAIL Z(bad) 未命中"; rc=1; }
   out=$(check_screenshot_seen "$tmp/good_z.java"); [ -z "$out" ] || { echo "SELFTEST FAIL Z(good) 误报"; rc=1; }
   out=$(check_private_keys_no_history); [ -z "$out" ] || { echo "SELFTEST FAIL AA(当前仓库) 误报"; rc=1; }
+  # AC 反例 / 正例：setup 代理头防护
+  cat > "$tmp/bad_ac.rs" <<'EOF'
+fn handle_setup(peer: Option<SocketAddr>) { if !peer.is_some_and(peer_is_local) { return; } }
+EOF
+  cat > "$tmp/good_ac.rs" <<'EOF'
+fn handle_setup(peer: Option<SocketAddr>, h: &Headers) {
+    if h.contains("x-forwarded-for") { return; }
+    if !peer.is_some_and(peer_is_local) { return; }
+}
+EOF
+  out=$(check_setup_no_proxy_guard "$tmp/bad_ac.rs"); [ -n "$out" ] || { echo "SELFTEST FAIL AC(bad) 未命中"; rc=1; }
+  out=$(check_setup_no_proxy_guard "$tmp/good_ac.rs"); [ -z "$out" ] || { echo "SELFTEST FAIL AC(good) 误报"; rc=1; }
   [ "$rc" -eq 0 ] && echo "SELFTEST PASS"
   return "$rc"
 }

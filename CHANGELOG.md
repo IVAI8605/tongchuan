@@ -1,3 +1,22 @@
+## v1.8.12 — 2026-12-03
+
+> 低危遗留项收尾：把 #18（反向代理抢设管理密码）做了可落地的小修，并归档 v1.8.11 Windows 产物。
+
+### 修复
+
+- **`/api/setup` 在反向代理后 loopback 保护失效**：代理让 peer 恒为 127.0.0.1，外网访客可抢先设置管理密码。
+  现在识别 `X-Forwarded-For` / `X-Real-IP` / `Via` / `Forwarded` 头，出现即拒绝 setup 并要求直连本机；
+  补测试 `setup_rejects_proxied_loopback_request`，门禁加 AC 类盯住。
+
+### 产物归档
+
+- `/vol1/1000/SSD/DSH/AI/_外置/产物/tongchuan/release-v1.8.11/`：PC 原生构建的三份 Windows 产物
+  （setup.exe / desktop.exe / tc.exe）+ SHA256SUMS，与 PC 原件哈希逐一吻合；README 说明「Windows 端专项、非三端完整发版」。
+
+### 仍未做
+
+- 手机端 APK 未升级（无 USB adb，手机只有 TCP 连接），0 字节文件接收仍失败——需真机 USB 或用户手动升级。
+
 ## v1.8.11 — 2026-12-03
 
 > 低危清理轮：按用户要求把 59 条低危逐条核实，能修的修掉并逐类补门禁；设计取舍/架构级/需真机验证的明确保留依据。

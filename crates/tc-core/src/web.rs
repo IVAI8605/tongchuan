@@ -740,7 +740,7 @@ fn handle(
         // 首启密码必须由本人在本机设置：管理页绑定 0.0.0.0，同网段谁先访问谁就能占位。
         // peer_addr 取不到就按非本机处理（fail closed）。
         let peer = stream.peer_addr().ok();
-        return handle_setup(stream, state, auth, &body, peer);
+        return handle_setup(stream, state, auth, &body, peer, &headers);
     }
     if method == "POST" && path == "/api/login" {
         // 登录限流按来源 IP 分桶，单个来源刷爆不影响其他管理员登录
@@ -810,7 +810,25 @@ fn handle_setup(
     auth: &WebAuth,
     body: &[u8],
     peer: Option<SocketAddr>,
+    headers: &HashMap<String, String>,
 ) -> io::Result<()> {
+    // 反向代理会把远程请求伪装成 127.0.0.1，让下面的 loopback 检查失效。
+    // 代理通常带 X-Forwarded-For / X-Real-IP / Via / Forwarded 之一；出现即拒绝 setup，
+    // 要求用户直连本机设置密码。这挡不住伪造请求头的攻击者，但能挡住「无意中反代」。
+    if headers.keys().any(|k| {
+        matches!(
+            k.to_ascii_lowercase().as_str(),
+            "x-forwarded-for" | "x-real-ip" | "via" | "forwarded"
+        )
+    }) {
+        return write_response(
+            &mut stream,
+            403,
+            "application/json",
+            r#"{"ok":false,"reason":"检测到代理转发头，请在 NAS 本机直连管理页设置密码（不要走反向代理）"}"#.as_bytes(),
+            None,
+        );
+    }
     if !peer.is_some_and(peer_is_local) {
         return write_response(
             &mut stream,
@@ -1970,6 +1988,7 @@ mod tests {
             &auth,
             body,
             Some(SocketAddr::from(([192, 168, 95, 18], 44444))),
+            &HashMap::new(),
         )
         .unwrap();
         let mut reply = String::new();
@@ -1984,11 +2003,38 @@ mod tests {
         let mut client2 = TcpStream::connect(("127.0.0.1", port2)).unwrap();
         let (server2, _) = listener2.accept().unwrap();
         let peer = server2.peer_addr().unwrap();
-        handle_setup(server2, &st, &auth, body, Some(peer)).unwrap();
+        handle_setup(server2, &st, &auth, body, Some(peer), &HashMap::new()).unwrap();
         let mut reply2 = String::new();
         client2.read_to_string(&mut reply2).unwrap();
         assert!(reply2.starts_with("HTTP/1.1 200 "), "{reply2}");
         assert!(auth.pwd_is_set(), "本机请求应能设置密码");
+    }
+
+    /// 反向代理场景：peer 是 127.0.0.1 但请求带 X-Forwarded-For，必须拒绝 setup，
+    /// 否则外网访客借本机反代就能抢先设置管理密码。
+    #[test]
+    fn setup_rejects_proxied_loopback_request() {
+        let dir = std::env::temp_dir().join(format!("tc-web-setup-proxy-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let auth = WebAuth::new(&dir);
+        let (st, _) = fixture("setup-proxy");
+        let body = br#"{"pwd":"12345678"}"#;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        let peer = server.peer_addr().unwrap();
+        let mut headers = HashMap::new();
+        headers.insert("x-forwarded-for".into(), "203.0.113.7".into());
+        handle_setup(server, &st, &auth, body, Some(peer), &headers).unwrap();
+        let mut reply = String::new();
+        client.read_to_string(&mut reply).unwrap();
+        assert!(reply.starts_with("HTTP/1.1 403 "), "{reply}");
+        assert!(reply.contains("代理"), "{reply}");
+        assert!(!auth.pwd_is_set(), "代理请求不能设上密码");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// 安全区文案必须和 Config::default() 的 closed 一致，不能说成「默认关闭」。
