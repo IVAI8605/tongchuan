@@ -337,7 +337,9 @@ pub fn update_open(app: AppHandle, url: String) {
     // Release 正文（mirror_from_notes），等于把「更新元数据被改」升级成任意命令执行。
     // 改成 rundll32 直接把 URL 交给协议处理器：不经过 shell，没有二次解析。
     // 另外仍先挡掉明显不该出现在 URL 里的字符，避免参数被拆分。
-    if url.chars().any(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '&' | '|' | '<' | '>' | '^' | '%' | '`')) {
+    if url.chars().any(|c| {
+        c.is_whitespace() || matches!(c, '"' | '\'' | '&' | '|' | '<' | '>' | '^' | '%' | '`')
+    }) {
         let _ = app.emit(
             "update-error",
             json!({ "message": "链接含不安全字符，已取消打开" }),
@@ -419,12 +421,8 @@ fn ps_quote(s: &str) -> String {
 }
 
 fn base64_utf16le(s: &str) -> String {
-    let bytes: Vec<u8> = s
-        .encode_utf16()
-        .flat_map(|u| u.to_le_bytes())
-        .collect();
-    const TABLE: &[u8; 64] =
-        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let bytes: Vec<u8> = s.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
         let b0 = chunk[0] as u32;
@@ -462,7 +460,11 @@ pub fn startup_check(app: AppHandle) {
         let Ok(v) = check_cached(&app, false) else {
             return; // 静默检查失败不打扰用户，手动检查时才展示错误
         };
-        if !v.get("available").and_then(|b| b.as_bool()).unwrap_or(false) {
+        if !v
+            .get("available")
+            .and_then(|b| b.as_bool())
+            .unwrap_or(false)
+        {
             return;
         }
         let latest = v.get("latest").and_then(|s| s.as_str()).unwrap_or("");

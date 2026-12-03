@@ -68,12 +68,7 @@ const PROCESS_TERMINATE: u32 = 0x0001;
 #[link(name = "kernel32")]
 extern "system" {
     fn CreateJobObjectW(attrs: *const c_void, name: *const u16) -> *mut c_void;
-    fn SetInformationJobObject(
-        job: *mut c_void,
-        class: i32,
-        info: *const c_void,
-        len: u32,
-    ) -> i32;
+    fn SetInformationJobObject(job: *mut c_void, class: i32, info: *const c_void, len: u32) -> i32;
     fn AssignProcessToJobObject(job: *mut c_void, process: *mut c_void) -> i32;
     fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
     fn CloseHandle(obj: *mut c_void) -> i32;
@@ -357,7 +352,10 @@ fn install_shell_menu() {
         // 若第 8 个字节正好落在多字节字符中间（如 "中中中" 9 字节，第 8 字节在第三个字内部），
         // 字节切片会 panic —— 而下面真正的白名单校验 is_valid_fp 在这之后才执行，挡不住它。
         let fp_short: String = p.fp.chars().take(8).collect();
-        menu_debug(&format!("peer addr={} fp={} name={}", p.addr, fp_short, p.name));
+        menu_debug(&format!(
+            "peer addr={} fp={} name={}",
+            p.addr, fp_short, p.name
+        ));
     }
     for i in 0..4 {
         for r in roots {
@@ -384,12 +382,7 @@ fn install_shell_menu() {
             // 文件一个都不丢；文件夹整体右键则是一次发整包。
             // Explorer 的静态动词只有在命令行里出现 %1 这类占位符时才会把选中项传进来；
             // 不带占位符时一个路径都不会给（实测 argv 只有 --send-to/地址/指纹）。
-            let cmdline = format!(
-                "\"{}\" --send-to {} {} \"%1\"",
-                exe.display(),
-                p.addr,
-                p.fp
-            );
+            let cmdline = format!("\"{}\" --send-to {} {} \"%1\"", exe.display(), p.addr, p.fp);
             reg_add(&format!("{key}\\command"), None, &cmdline);
         }
     }
@@ -402,7 +395,10 @@ fn is_valid_fp(fp: &str) -> bool {
 
 /// 地址必须是 `host:port`（port 数字），且不含空白/引号/反斜杠等会破坏命令行的字符。
 fn is_valid_addr(addr: &str) -> bool {
-    if addr.chars().any(|c| c.is_whitespace() || c == '"' || c == '\\' || c == '\'') {
+    if addr
+        .chars()
+        .any(|c| c.is_whitespace() || c == '"' || c == '\\' || c == '\'')
+    {
         return false;
     }
     match addr.rsplit_once(':') {
@@ -457,7 +453,11 @@ fn run_send_to(addr: &str, fp: &str, paths: &[String]) -> i32 {
             if msg.is_empty() {
                 msg = format!("退出码 {}", o.status.code().unwrap_or(-1));
             }
-            message_box(&format!("发送失败：\n{}", friendly_send_error(&msg)), "通传", 0x10);
+            message_box(
+                &format!("发送失败：\n{}", friendly_send_error(&msg)),
+                "通传",
+                0x10,
+            );
             1
         }
         Err(e) => {
@@ -645,7 +645,11 @@ fn start_daemon(app: &tauri::AppHandle, d: &Daemon) -> Result<(), String> {
     if let Ok(Some(_status)) = child.try_wait() {
         return Err(format!(
             "接收进程启动后立刻退出（端口被占、配置写坏或被杀软拦截），详见 {}",
-            cfg.parent().unwrap_or(&cfg).join("logs").join("desktop-startup.log").display()
+            cfg.parent()
+                .unwrap_or(&cfg)
+                .join("logs")
+                .join("desktop-startup.log")
+                .display()
         ));
     }
     *d.child.lock().unwrap() = Some(child);
@@ -1069,7 +1073,11 @@ fn main() {
             }
             std::process::exit(run_send_to(&addr, &fp, &paths));
         }
-        message_box("参数不完整：--send-to <地址> <指纹> <路径...>", "通传", 0x10);
+        message_box(
+            "参数不完整：--send-to <地址> <指纹> <路径...>",
+            "通传",
+            0x10,
+        );
         std::process::exit(2);
     }
     if argv.iter().any(|a| a == "--refresh-menu") {
@@ -1159,8 +1167,7 @@ fn main() {
             let open = MenuItem::with_id(app, "open", "打开管理页", true, None::<&str>)?;
             let upd = MenuItem::with_id(app, "update", "检查更新…", true, None::<&str>)?;
             let restart = MenuItem::with_id(app, "restart", "重启接收", true, None::<&str>)?;
-            let menu_refresh =
-                MenuItem::with_id(app, "menu", "刷新右键菜单", true, None::<&str>)?;
+            let menu_refresh = MenuItem::with_id(app, "menu", "刷新右键菜单", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "退出（停止接收）", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&open, &upd, &restart, &menu_refresh, &quit])?;
 
@@ -1239,7 +1246,6 @@ fn main() {
         .expect("error while running tauri application");
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1248,7 +1254,11 @@ mod tests {
     fn friendly_error_chinese_refused() {
         // 中文 Windows 的 WSAECONNREFUSED 原文（用户实际看到的那句）
         let raw = "ERROR: 由于目标计算机积极拒绝，无法连接。 (os error 10061)";
-        assert!(friendly_send_error(raw).starts_with("连不上对方"), "{}", friendly_send_error(raw));
+        assert!(
+            friendly_send_error(raw).starts_with("连不上对方"),
+            "{}",
+            friendly_send_error(raw)
+        );
     }
 
     #[test]
@@ -1259,7 +1269,11 @@ mod tests {
     #[test]
     fn friendly_error_chinese_timeout() {
         let raw = "由于连接方在一段时间后没有正确答复或连接的主机没有反应，连接尝试失败。 (os error 10060)";
-        assert!(friendly_send_error(raw).starts_with("对方没有应答"), "{}", friendly_send_error(raw));
+        assert!(
+            friendly_send_error(raw).starts_with("对方没有应答"),
+            "{}",
+            friendly_send_error(raw)
+        );
     }
 
     #[test]
