@@ -22,7 +22,9 @@ log_max_bytes = 4194304
 
 # 首次配对用；两端填一样。留空表示不校验配对码（仅限已配对设备）
 pair_code = "123456"
-auto_accept = true
+# auto_accept 已废弃（v1.6.3 起读写都不影响行为），别再依赖它。
+# 要让陌生设备免配对直传，改 trust_mode = "open"（仅自用/排障，公开分发不要用）。
+# auto_accept = true
 
 # 信任策略：closed（默认，只放行信任表内的设备）| open（排障/老设备过渡，切换会记 warn 日志）
 # 信任表是 identity_dir/trust.jsonl，用 tc trust 命令或管理页维护

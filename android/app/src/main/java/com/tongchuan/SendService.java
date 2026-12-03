@@ -126,6 +126,10 @@ public class SendService extends Service {
 
         running = true;
         lastResult = null;
+        // startForeground 必须先于磁盘 IO：OpsLog.append 是同步写（接近上限还会轮转改名），
+        // 放在 startForeground 之前、又在主线程上的话，慢盘/满盘时可能超 5 秒，
+        // 触发 ForegroundServiceDidNotStartInTimeException（进程闪退、发送直接失败）。
+        startForeground(NOTICE_ID, build("正在发送…"));
         // v1.1.0：记一条「发送开始」。UI 点击与自动化探针都走 SendService.start，故这里能覆盖两条路径
         try {
             JSONObject e = new JSONObject();
@@ -135,7 +139,6 @@ public class SendService extends Service {
             OpsLog.append(this, "send_start", e);
         } catch (Exception ignored) {
         }
-        startForeground(NOTICE_ID, build("正在发送…"));
 
         new Thread(() -> {
             PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);

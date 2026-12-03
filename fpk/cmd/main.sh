@@ -19,12 +19,18 @@ mkdir -p "${DATA_DIR}" "${DATA_DIR}/identity" "${DATA_DIR}/logs" "${DATA_DIR}/qu
 # 私钥不进 fpk 包，只走本机数据目录；导入后把 import 目录改名留档。
 IMPORT_DIR="${DATA_DIR}/.identity-import"
 if [ -d "${IMPORT_DIR}" ] && [ -f "${IMPORT_DIR}/identity.cer" ]; then
-    cp -f "${IMPORT_DIR}/identity.cer" "${DATA_DIR}/identity/identity.cer" 2>/dev/null
-    cp -f "${IMPORT_DIR}/identity.key" "${DATA_DIR}/identity/identity.key" 2>/dev/null
-    [ -f "${IMPORT_DIR}/trust.jsonl" ] && cp -f "${IMPORT_DIR}/trust.jsonl" "${DATA_DIR}/identity/trust.jsonl" 2>/dev/null
-    chmod 600 "${DATA_DIR}/identity"/* 2>/dev/null
-    mv "${IMPORT_DIR}" "${IMPORT_DIR}.done.$(date +%s)" 2>/dev/null || true
-    echo "imported identity from ${IMPORT_DIR}"
+    # 两个身份文件必须都拷成功才改名留档：拷失败还把 import 目录挪走，
+    # 等于旧身份没了、新身份也没生成 —— 指纹变化，所有已配对设备全部失联。
+    if cp -f "${IMPORT_DIR}/identity.cer" "${DATA_DIR}/identity/identity.cer" 2>/dev/null \
+        && cp -f "${IMPORT_DIR}/identity.key" "${DATA_DIR}/identity/identity.key" 2>/dev/null \
+        && [ -s "${DATA_DIR}/identity/identity.cer" ] && [ -s "${DATA_DIR}/identity/identity.key" ]; then
+        [ -f "${IMPORT_DIR}/trust.jsonl" ] && cp -f "${IMPORT_DIR}/trust.jsonl" "${DATA_DIR}/identity/trust.jsonl" 2>/dev/null
+        chmod 600 "${DATA_DIR}/identity"/* 2>/dev/null
+        mv "${IMPORT_DIR}" "${IMPORT_DIR}.done.$(date +%s)" 2>/dev/null || true
+        echo "imported identity from ${IMPORT_DIR}"
+    else
+        echo "WARN: 导入身份失败（源或目标是只读/满了），保留 ${IMPORT_DIR} 未动，稍后重试" >&2
+    fi
 fi
 
 # 首次运行落一份可编辑配置：接收落点、端口都在这里，改完 restart 生效。
@@ -107,7 +113,7 @@ if [ -f "${CFG}" ]; then
             && echo "管理页端口已从 53319 迁到 ${WEB_PORT}"
     fi
     if [ -s "${DATA_DIR}/.install-port" ]; then
-        cp -f "${CFG}" "${CFG}.bak-$(date +%Y%m%d-%H%M%S)" 2>/dev/null || true
+        backup_cfg
         if sed -i "s#^listen[[:space:]]*=.*#listen = \"0.0.0.0:${XFER_PORT}\"#" "${CFG}" 2>/dev/null; then
             echo "已应用安装向导的传输端口: ${XFER_PORT}"
             mv -f "${DATA_DIR}/.install-port" "${DATA_DIR}/.install-port.done" 2>/dev/null || true
@@ -120,9 +126,25 @@ fi
 if [ -f "${CFG}" ] && [ ! -f "${DATA_DIR}/.dest-migrated" ]; then
     _cur="$(sed -n 's/^destination[[:space:]]*=[[:space:]]*"\(.*\)"/\1/p' "${CFG}" 2>/dev/null | head -n1)"
     if [ -n "${_cur}" ] && ! { mkdir -p "${_cur}" 2>/dev/null && [ -w "${_cur}" ]; }; then
-        cp -f "${CFG}" "${CFG}.bak-$(date +%Y%m%d-%H%M%S)" 2>/dev/null || true
-        sed -i "s#^destination[[:space:]]*=.*#destination = \"${DEST}\"#; s#^allow[[:space:]]*=.*#allow = [\"${DEST}\"]\]#" "${CFG}" 2>/dev/null \
-            && echo "旧落点不可写，已改到 ${DEST}（仅此一次；以后不再自动改）"
+        backup_cfg
+        # allow 可能是多行数组（用户手写常见）。只 sed 第一行会留下 "…", 和 ]，
+        # 变成非法 TOML，daemon 直接起不来。这里整块删掉再追加一行。
+        _tmp="$(mktemp "${CFG}.mig.XXXXXX" 2>/dev/null)" || _tmp=""
+        if [ -n "${_tmp}" ]; then
+            awk '
+                skip { if ($0 ~ /\]/) { skip = 0 } ; next }
+                /^[[:space:]]*allow[[:space:]]*=/ {
+                    if ($0 !~ /\]/) { skip = 1 }
+                    next
+                }
+                { print }
+            ' "${CFG}" >"${_tmp}" 2>/dev/null \
+                && sed -i "s#^destination[[:space:]]*=.*#destination = \"${DEST}\"#" "${_tmp}" 2>/dev/null \
+                && printf 'allow = ["%s"]\n' "${DEST}" >>"${_tmp}" \
+                && mv -f "${_tmp}" "${CFG}" \
+                && echo "旧落点不可写，已改到 ${DEST}（仅此一次；以后不再自动改）"
+            rm -f "${_tmp}" 2>/dev/null || true
+        fi
         touch "${DATA_DIR}/.dest-migrated" 2>/dev/null || true
     fi
 fi
@@ -132,7 +154,7 @@ if [ -s "${DATA_DIR}/.install-trust" ] && [ -f "${CFG}" ]; then
     _tm="$(head -n1 "${DATA_DIR}/.install-trust" 2>/dev/null | tr -d '\r' | sed 's/[[:space:]]*$//')"
     case "${_tm}" in
         open|closed)
-            cp -f "${CFG}" "${CFG}.bak-$(date +%Y%m%d-%H%M%S)" 2>/dev/null || true
+            backup_cfg
             sed -i "s#^trust_mode[[:space:]]*=.*#trust_mode = \"${_tm}\"#" "${CFG}" 2>/dev/null \
                 && echo "已应用安装向导的信任模式: ${_tm}"
             mv -f "${DATA_DIR}/.install-trust" "${DATA_DIR}/.install-trust.done" 2>/dev/null || true
@@ -143,16 +165,34 @@ fi
 # PID 复用防护：PID 文件残留后，该 PID 可能已被系统分配给别的进程。
 # 只看 kill -0 会误判「已在运行」拒绝启动，stop 时还会误杀无关进程；
 # 这里核对 /proc/<pid>/cmdline 里确实是本应用的 daemon 才算活着。
+# 配置备份最多留 5 份：迁移块在 .done 标记生成前每次 start 都会备一份，
+# stop/start 循环多的机器能攒出十几个，小盘机器上纯属浪费。
+backup_cfg() {
+    cp -f "${CFG}" "${CFG}.bak-$(date +%Y%m%d-%H%M%S)" 2>/dev/null || return 0
+    local n=0 f
+    for f in $(ls -1t "${CFG}".bak-* 2>/dev/null); do
+        n=$((n + 1))
+        [ "${n}" -gt 5 ] && rm -f "${f}" 2>/dev/null
+    done
+    return 0
+}
+
 pid_is_ours() {
     local pid="$1"
     [ -n "${pid}" ] || return 1
     kill -0 "${pid}" 2>/dev/null || return 1
-    local cmd=""
-    cmd="$(tr '\0' ' ' < "/proc/${pid}/cmdline" 2>/dev/null)" || return 1
-    case "${cmd}" in
-        *"${BIN}"*daemon*) return 0 ;;
-        *) return 1 ;;
+    # 必须锚定 argv 前两项（可执行文件 + 子命令）：纯子串匹配会把
+    # `tc send /data/daemon/a.txt` 这类前台命令当成守护进程，导致 stop 误杀、
+    # start 误判「已在运行」而拒绝启动。
+    local exe="" sub=""
+    exe="$(tr '\0' '\n' < "/proc/${pid}/cmdline" 2>/dev/null | sed -n '1p')" || return 1
+    sub="$(tr '\0' '\n' < "/proc/${pid}/cmdline" 2>/dev/null | sed -n '2p')" || return 1
+    [ "${exe}" = "${BIN}" ] && [ "${sub}" = "daemon" ] && return 0
+    # 兼容经符号链接/相对路径启动的情况：仍要求第二项就是 daemon
+    case "${exe}" in
+        */"${BIN##*/}") [ "${sub}" = "daemon" ] && return 0 ;;
     esac
+    return 1
 }
 
 running() { [ -f "${PID_FILE}" ] && pid_is_ours "$(cat "${PID_FILE}" 2>/dev/null)"; }
@@ -187,10 +227,24 @@ start() {
     if running; then echo "already running (pid $(cat "${PID_FILE}"))"; report; return 0; fi
     if [ ! -x "${BIN}" ]; then echo "ERROR: 程序不存在或不可执行: ${BIN}"; return 1; fi
     mkdir -p "${DATA_DIR}/logs"
+    # 并发 start（平台自动启动 + 用户手动）会各起一个 daemon 抢端口，
+    # 后写的 PID 覆盖先写的 → status 说谎、端口被幽灵进程占着。
+    # 用 mkdir 的原子性做互斥：拿不到锁就等一会儿再看。
+    local lock="${DATA_DIR}/.start.lock" i
+    for i in $(seq 1 30); do
+        mkdir "${lock}" 2>/dev/null && break
+        # 锁目录残留（上次 start 被杀）：超过 2 分钟就强夺
+        if [ -n "$(find "${lock}" -maxdepth 0 -mmin +2 2>/dev/null)" ]; then
+            rmdir "${lock}" 2>/dev/null || rm -rf "${lock}" 2>/dev/null
+            continue
+        fi
+        sleep 1
+    done
+    trap 'rmdir "${lock}" 2>/dev/null' EXIT
+    if running; then echo "already running (pid $(cat "${PID_FILE}"))"; report; return 0; fi
     echo "===== $(date '+%Y-%m-%d %H:%M:%S') start =====" >> "${OUT}"
     nohup "${BIN}" daemon --config "${CFG}" >> "${OUT}" 2>&1 < /dev/null &
     echo $! > "${PID_FILE}"
-    local i
     for i in $(seq 1 20); do
         running || { sleep 1; continue; }
         # 进程在且端口就绪即算起来（有 curl 就探一下 /api/health，没有就直接放过）

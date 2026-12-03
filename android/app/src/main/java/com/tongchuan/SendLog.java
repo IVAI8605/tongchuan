@@ -42,9 +42,16 @@ final class SendLog {
         long skipped;
     }
 
+    /** 文件上限：超过就压缩——只留最近 500 条，防止长期使用把私有存储写满、读的时候拖 UI。 */
+    static final long MAX_FILE_BYTES = 512 * 1024;
+    static final int KEEP_AFTER_COMPACT = 500;
+
     /** 追加一条；失败不抛给调用方——历史写不进去不该把已经发完的结果改判成失败。 */
     static void append(Context ctx, Record r) {
         try {
+            if (needsCompaction(ctx)) {
+                compact(ctx);
+            }
             JSONObject o = new JSONObject();
             o.put("ts", r.ts);
             o.put("name", r.name);
@@ -62,6 +69,36 @@ final class SendLog {
             }
         } catch (Exception e) {
             android.util.Log.w("TONGCHUAN-SEND", "history append failed: " + e.getClass().getSimpleName());
+        }
+    }
+
+    /** 文件是否需要压缩：超过上限就重写。 */
+    static boolean needsCompaction(Context ctx) {
+        File f = new File(ctx.getFilesDir(), FILE);
+        return f.exists() && f.length() > MAX_FILE_BYTES;
+    }
+
+    /** 重写为最近 KEEP_AFTER_COMPACT 条（最新的在后，保持追加顺序）。 */
+    static void compact(Context ctx) {
+        List<Record> keep = recent(ctx, KEEP_AFTER_COMPACT);
+        File f = new File(ctx.getFilesDir(), FILE);
+        try (FileOutputStream out = new FileOutputStream(f, false)) {
+            for (int i = keep.size() - 1; i >= 0; i--) {
+                Record r = keep.get(i);
+                JSONObject o = new JSONObject();
+                o.put("ts", r.ts);
+                o.put("name", r.name);
+                o.put("addr", r.addr);
+                o.put("files", r.files);
+                o.put("bytes", r.bytes);
+                o.put("ok", r.ok);
+                o.put("reason", r.reason);
+                o.put("dest", r.dest);
+                o.put("skipped", r.skipped);
+                out.write((o.toString() + "\n").getBytes(StandardCharsets.UTF_8));
+            }
+        } catch (Exception e) {
+            android.util.Log.w("TONGCHUAN-SEND", "history compact failed: " + e.getClass().getSimpleName());
         }
     }
 

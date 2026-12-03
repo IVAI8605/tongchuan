@@ -1,6 +1,6 @@
 ---
 name: tongchuan-tc
-description: 用 tc 命令行操作「通传」局域网点对点文件传输工具时使用。覆盖发送/接收/守护进程/设备发现/信任管理/历史重传/诊断；当用户提到通传、tc send、tc recv、局域网传文件、手机传 NAS、tc daemon、tc discover、tc trust 等时使用。NAS 上跑的是飞牛应用 1.6.3；一律用部署版 /vol1/@appcenter/tongchuan/bin/tc，项目根的 1.0.0 旧二进制已隔离。
+description: 用 tc 命令行操作「通传」局域网点对点文件传输工具时使用。覆盖发送/接收/守护进程/设备发现/信任管理/历史重传/诊断；当用户提到通传、tc send、tc recv、局域网传文件、手机传 NAS、tc daemon、tc discover、tc trust 等时使用。NAS 上跑的是飞牛应用（2026-12 部署版 1.8.0）；一律用部署版 /vol1/@appcenter/tongchuan/bin/tc，项目根的 1.0.0 旧二进制已隔离。
 ---
 
 # tc —— 通传 CLI 操作
@@ -14,17 +14,19 @@ description: 用 tc 命令行操作「通传」局域网点对点文件传输工
 - **用部署版，别用项目版**：
   ```bash
   TC=/vol1/@appcenter/tongchuan/bin/tc
-  $TC version    # 1.6.3，正在跑
+  $TC version    # 1.8.0，正在跑
   ```
   项目根那个 `tc` 曾是 **1.0.0 旧版**（带已删除的 `clip` 子命令），2026-12-01 已移入 `AI/_隔离区/tongchuan-旧tc二进制_*`。找不到部署版时才考虑 `tc build --release` 现编，别去翻旧二进制。
 - **守护进程已在跑**：`tc daemon --config /vol1/@appdata/tongchuan/config.toml`，监听 **28718**（传输+发现）与 **28719**（管理页）。改完配置要重启才生效。
 - **应用数据目录**：`/vol1/@appdata/tongchuan/`（config.toml、identity/、logs/、queue/）属主 `tongchuan:tongchuan`、权限 600。本机当前用户（860517719）实测读得到；**别的用户/会话未必**，拿不准就用项目里那份可读副本：
   - 配置：`/vol1/1000/SSD/DSH/AI/tongchuan/config.toml`（内容与应用一致，项目版 tc 能解析它）
-  - 身份：`/vol1/1000/SSD/DSH/AI/tongchuan/identity/`（fingerprint 与应用身份一致）
+  - 身份：`/vol1/1000/SSD/DSH/AI/tongchuan/identity/` —— **这是项目副本，指纹与应用实际身份不同**。
+    要管应用那张信任表，必须显式指 `--identity /vol1/@appdata/tongchuan/identity`（属主 tongchuan，当前用户读不到时需提权），
+    否则 `tc trust approve` 批的是一台不存在的设备。
 - **管理页**：`http://127.0.0.1:28719/`，`/api/health` 匿名可探活（返回 `ok`）。
 - 输出默认 key=value；`--json` 输出 JSON。`--help` 看帮助，`--help-json` 拿完整命令 schema。
 
-## 命令分组（1.7.0）
+## 命令分组（1.8.x）
 
 | 组 | 命令 | 干什么 |
 | --- | --- | --- |
@@ -57,22 +59,27 @@ $TC send --to <IP>:28718 --dir <目录> [--dir <目录2>] [--dest-id <落点>]
 守护进程已在跑（`tc daemon`），NAS 侧一般不用 `recv`。手机装通传 App 后自动发现。信任模式 `closed`（默认）下陌生设备要人工批准：
 
 ```bash
-$TC trust list --identity /vol1/1000/SSD/DSH/AI/tongchuan/identity   # 已批准
-$TC trust pending --identity /vol1/1000/SSD/DSH/AI/tongchuan/identity # 待批准列表
-$TC trust approve <FP> --alias 手机 --identity /vol1/1000/SSD/DSH/AI/tongchuan/identity
-$TC trust revoke <FP> / $TC trust rename <FP> --alias 新名字 ...
+# 管「应用那张信任表」必须指应用身份目录，否则批的是项目副本那台不存在的设备
+ID=/vol1/@appdata/tongchuan/identity
+$TC trust list --identity $ID        # 已批准
+$TC trust pending --identity $ID     # 待批准列表（陌生设备来过就会出现在这里）
+$TC trust approve <FP> --alias 手机 --identity $ID
+$TC trust revoke <FP> --identity $ID / $TC trust rename <FP> --alias 新名字 --identity $ID ...
 ```
 
 ### 看状态
 
 ```bash
-$TC history --history-dir /vol1/@appdata/tongchuan/logs --limit 20   # 发送历史
+# 发送历史是 send-history.jsonl，落在 CLI 默认目录（不在应用数据 logs/ 里）
+$TC history --limit 20
+$TC history --history-dir ~/.local/share/tongchuan/history --limit 20
 $TC queue --dir /vol1/@appdata/tongchuan/queue                      # 离线队列
 $TC identity --dir /vol1/1000/SSD/DSH/AI/tongchuan/identity         # 本机指纹
 $TC diag --config /vol1/1000/SSD/DSH/AI/tongchuan/config.toml --out <目录>  # 诊断导出
 ```
 
-`history`/`queue` 的 `--history-dir`/`--dir` 指向应用数据目录（600 权限读不了时，用项目里对应目录或用管理页看）。
+注意两个「历史」不是一回事：`tc history` 读的是**发送历史** `send-history.jsonl`（默认 `~/.local/share/tongchuan/history/`）；
+应用数据 `logs/history.jsonl` 是**接收历史**，用管理页或 `tc diag` 看。给 `--history-dir` 指错目录只会得到 `HISTORY count=0`。
 
 ### 起接收端（NAS 临时当接收器时用）
 
@@ -80,10 +87,10 @@ $TC diag --config /vol1/1000/SSD/DSH/AI/tongchuan/config.toml --out <目录>  # 
 $TC recv --listen 0.0.0.0:28718 --dest <落点目录> --identity <身份目录> --trust-mode closed
 ```
 
-### 检查/下载软件更新（1.7.0+）
+### 检查/下载软件更新（1.7.0 起，部署版 1.8.0 已含）
 
 ```bash
-$TC update check                 # UPDATE_CHECK current=1.7.0 latest=1.7.0 available=false ...
+$TC update check                 # UPDATE_CHECK current=1.8.0 latest=<最新> available=false ...
 $TC update check --json          # AI 直接消费；含 notes/page/mirror/asset/sha256
 $TC update download --dest /tmp/tc-update --json   # 有新版才下；无新版退出码 1 并说明
 ```
@@ -91,13 +98,15 @@ $TC update download --dest /tmp/tc-update --json   # 有新版才下；无新版
 - 只查公开仓 `IVAI8605/tongchuan` 的 latest；`--api <url>` 可指向自建镜像或本地假响应（测试用）。
 - 安装包的校验值取 Release 资产自带的 `sha256`，下载后必校验；没有校验值就不自动下载。
 - 安卓/Windows 的安装动作由各端自己做（安卓系统安装器、Windows NSIS 静默安装），CLI 只到「下载并校验」为止。
-- NAS 部署版目前是 **1.6.3**，没有 `update` 子命令；要在这台机器上用，得先升到 1.7.0 的 fpk。
+- 部署版 1.8.0 已带 `update` 子命令（`--help-json` 里可见）。
 
 ## 退出码与输出（2026-12-01 实测）
 
 - 成功 → **0**（`discover` 没发现设备也返回 0 并打 `DISCOVER count=0`，**空结果不是错误**）。
 - **用法错误 → 2**：未知命令、缺必填参数（如 `tc send` 没给 `--to`、`tc identity` 没给 `--dir`）都是 **2**。
 - **运行期错误 → 1**：如 `daemon --verify` 遇到端口被占，打 `ERROR: Address already in use` 并退出 **1**（守护进程在跑时这是预期，不是故障）。
+- **对端永久拒绝 → 3**：未信任设备（untrusted）、并发已满/BUSY、版本或块大小不兼容都会退 **3**。
+  脚本据此判「别重试」；网络抖动类失败仍是 **1**。
 - 网络/握手失败按错误文案处理。
 
 ## 坑

@@ -1115,6 +1115,13 @@ fn run(args: &[String]) -> Result<(), cli::error::CliError> {
                     None => None,
                 },
             };
+            // 明文降级必须在发送前就喊出来：README 承诺「TLS 加密」，用户不该在不知情时裸奔。
+            // 走 stderr 而不是 stdout，避免污染 --json 输出。
+            if peer_fp.is_none() {
+                eprintln!(
+                    "警告: 没拿到对端指纹，本次发送不加密（明文）。建议先 `tc discover` 查到指纹，再用 --peer-fp 重发。"
+                );
+            }
             let pair_code = opt(args, "--pair-code");
             let queue_dir = opt(args, "--queue-dir");
             let history_dir = history_dir_of(args);

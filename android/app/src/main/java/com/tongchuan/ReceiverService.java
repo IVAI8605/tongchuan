@@ -240,27 +240,31 @@ public class ReceiverService extends Service {
                     return;
                 }
             }
-            long h = TcNative.startReceiver(buildConfig().toString());
-            synchronized (recvLock) {
-                if (gen != recvGeneration || alive == null) {
-                    if (h >= 0) {
-                        TcNative.stopReceiver(h);
+            // 原生启动（身份加载、TLS 配置、建目录）在外部存储上可能慢，
+            // 放主线程会卡 UI 甚至 ANR —— 与 launchReceiver 同口径丢后台线程。
+            new Thread(() -> {
+                long h = TcNative.startReceiver(buildConfig().toString());
+                synchronized (recvLock) {
+                    if (gen != recvGeneration || alive == null) {
+                        if (h >= 0) {
+                            TcNative.stopReceiver(h);
+                        }
+                        return;
                     }
-                    return;
+                    handle = h;
                 }
-                handle = h;
-            }
-            if (h >= 0) {
-                lastError = "";
-                retryAttempt = 0;
-                ready = true;
-                updateNotification("正在等待接收");
-            } else if (retryAttempt < RETRY_MAX) {
-                scheduleRetry(gen);
-            } else {
-                lastError = "启动失败：端口 28718 一直被占用，请关掉占用它的应用或重启手机";
-                updateNotification(lastError);
-            }
+                if (h >= 0) {
+                    lastError = "";
+                    retryAttempt = 0;
+                    ready = true;
+                    updateNotification("正在等待接收");
+                } else if (retryAttempt < RETRY_MAX) {
+                    scheduleRetry(gen);
+                } else {
+                    lastError = "启动失败：端口 28718 一直被占用，请关掉占用它的应用或重启手机";
+                    updateNotification(lastError);
+                }
+            }, "tc-recv-retry").start();
         }, 2000);
     }
 

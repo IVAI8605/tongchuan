@@ -30,9 +30,12 @@ def main():
     with open(path, "rb") as f:
         outer = tarfile.open(fileobj=io.BytesIO(gzip.decompress(f.read())), mode="r:")
     names = outer.getnames()
-    for n in ("manifest", "app.tgz", "ui/config", "config/privilege", "config/resource"):
+    for n in ("manifest", "app.tgz", "config/privilege", "config/resource"):
         if n not in names:
             fail("包内缺少 " + n)
+    # 签名后的包（fnpack-sign 重打包）顶层只有 cmd/ 与 config/，ui/ 进了 app.tgz。
+    # 未签名件顶层同时有 ui/ 和 cmd/。两处都找，别让签名包恒 FAIL（发版门禁假报警）。
+    outer_has_ui = "ui/config" in names
 
     manifest = outer.extractfile("manifest").read().decode("utf-8")
     fields = {}
@@ -48,21 +51,33 @@ def main():
     if fields.get("checksum") != md5:
         fail("manifest checksum %r != app.tgz md5 %s" % (fields.get("checksum"), md5))
 
-    ui_cfg = outer.extractfile("ui/config").read().decode("utf-8")
+    inner = tarfile.open(fileobj=io.BytesIO(gzip.decompress(app_bytes)), mode="r:")
+    inner_names = inner.getnames()
+    if "bin/tc" not in inner_names or "ui/images/icon_256.png" not in inner_names:
+        fail("app.tgz 缺 bin/tc 或 ui/images/icon_256.png")
+
+    if outer_has_ui:
+        ui_cfg = outer.extractfile("ui/config").read().decode("utf-8")
+    else:
+        # 签名包：ui/config 在 app.tgz 里
+        if "ui/config" not in inner_names:
+            fail("外层与 app.tgz 都没有 ui/config")
+        ui_cfg = inner.extractfile("ui/config").read().decode("utf-8")
     if '"icon": "images/icon_256.png"' not in ui_cfg:
         fail("桌面入口图标不是 images/icon_256.png")
     if '"icon_{0}.png"' in ui_cfg:
         fail("桌面入口图标仍是字面占位符 icon_{0}.png")
 
-    for m in outer.getmembers():
-        if m.isfile() and m.name.startswith("cmd/"):
-            if m.mode & 0o111 == 0:
-                fail("生命周期脚本缺可执行位: " + m.name)
-
-    inner = tarfile.open(fileobj=io.BytesIO(gzip.decompress(app_bytes)), mode="r:")
-    inner_names = inner.getnames()
-    if "bin/tc" not in inner_names or "ui/images/icon_256.png" not in inner_names:
-        fail("app.tgz 缺 bin/tc 或 ui/images/icon_256.png")
+    # cmd/ 在外层或 app.tgz 里都可能，两处都查可执行位
+    checked_cmds = 0
+    for tf in (outer, inner):
+        for m in tf.getmembers():
+            if m.isfile() and m.name.startswith("cmd/"):
+                checked_cmds += 1
+                if m.mode & 0o111 == 0:
+                    fail("生命周期脚本缺可执行位: " + m.name)
+    if checked_cmds == 0:
+        fail("一个 cmd/ 生命周期脚本都没找到")
 
     fd, probe = tempfile.mkstemp(prefix="fpk-tc-probe-")
     os.close(fd)

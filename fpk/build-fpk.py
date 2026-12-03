@@ -196,10 +196,48 @@ MANIFEST = (
     "platform        = x86\n"
     "os_min_version  = 1.2.1200\n"
     "checkport       = true\n"
-    "changelog       = v{ver}：修复安卓后台轮询、旋屏状态、停止常驻被重开覆盖与已授权权限入口提示；发现同时监听并向 28718 和旧 53318 播发/回执，兼容未升级的 0.20.x 客户端；管理页与设置页文案同步双端口说明。仍以应用包用户运行、不申请 root，只写共享目录与应用数据目录。\n"
+    "changelog       = {changelog}\n"
     "install_type    = \n"
     "checksum        = {md5}\n"
 )
+
+
+def changelog_for(version):
+    """从 CHANGELOG.md 最新条目取一段摘要，别再手写死——手写的版本早就漂了，
+    用户在应用中心看到的是几个版本前的更新说明。取不到就退回通用一句，不能让打包失败。"""
+    fallback = "v%s：局域网文件夹互传，修复与改进见项目 CHANGELOG。" % version
+    path = os.path.join(ROOT, "CHANGELOG.md")
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return fallback
+    # 找 "## v<version>" 开头的那一节，取到下一个 "## " 之前
+    start = None
+    for i, line in enumerate(lines):
+        if line.startswith("## v") and version in line:
+            start = i + 1
+            break
+    if start is None:
+        return fallback
+    body = []
+    for line in lines[start:]:
+        if line.startswith("## "):
+            break
+        text = line.strip()
+        if not text or text.startswith(">") or text.startswith("###"):
+            continue
+        # 去掉 markdown 列表符号与粗体标记，manifest 是纯文本
+        text = text.lstrip("-* ").replace("**", "")
+        if text:
+            body.append(text)
+    if not body:
+        return fallback
+    # manifest 单行：合并成一句，压到 400 字以内，别把整篇 CHANGELOG 塞进去
+    joined = " ".join(body)
+    if len(joined) > 400:
+        joined = joined[:399] + "…"
+    return "v%s：%s" % (version, joined)
 
 
 def build():
@@ -271,7 +309,13 @@ def build():
         tar_add(tf, "config/resource", RESOURCE.encode("utf-8"))
         tar_add(tf, "ICON.PNG", make_icon(64))
         tar_add(tf, "ICON_256.PNG", make_icon(256))
-        tar_add(tf, "manifest", MANIFEST.format(ver=APP_VERSION, md5=md5).encode("utf-8"))
+        tar_add(
+            tf,
+            "manifest",
+            MANIFEST.format(
+                ver=APP_VERSION, md5=md5, changelog=changelog_for(APP_VERSION)
+            ).encode("utf-8"),
+        )
         tar_add(tf, "ui", isdir=True)
         tar_add(tf, "ui/config", UI_CONFIG.encode("utf-8"))
         tar_add(tf, "ui/images", isdir=True)
