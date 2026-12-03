@@ -1,3 +1,26 @@
+## v1.8.11 — 2026-12-03
+
+> 低危清理轮：按用户要求把 59 条低危逐条核实，能修的修掉并逐类补门禁；设计取舍/架构级/需真机验证的明确保留依据。
+
+### 修复（低危，节选）
+
+- 路径：整条路径总长上限 240B、Windows 上标设备名 `COM¹` 拦截、清单里 `.tcpart`/`.map` 结尾的用户文件拒绝（防误删）、大小写不敏感文件系统路径碰撞按小写判。
+- 安全：UDP 公告指纹按 64-hex 校验、更新下载入口强制 https、镜像链接按 host 精确匹配（防 `evil.com/123pan.com`）、diag 导出 `peer_id` 截短、私钥检测覆盖 git 历史（排除检测脚本自身历史样本）。
+- 桌面：右键 `C:\` 尾引号修复、Job Object 绑定失败撤销启动（不留孤儿占端口）、截图发送失败撤销 `markSeen`、无障碍保活改 `typeWindowStateChanged`。
+- 安卓：file:// 拒绝应用私有目录（防 identity.key 外送）、onDestroy 不再一刀切中断发送、截图失败记录 OpsLog。
+- CLI/测试：`tc help <未知>` 退 2、`update download` 缺 `--dest` 退 2、usage 补齐、测试目录名加单调计数、e2e 位图用合法 v3 头。
+- 脚本：gate 日志落 `$TMPDIR` 不写 `/tmp`、JNI 检查不依赖属性紧邻、install-skill 必填 `DSH_HOME` + 纳秒备份、verify.ps1 SKIP 也退 1、retry 环境变量写坏整表回默认、panic hook 不再断言退出码、fpk 夺锁前查进程存活、卸载备份自定义子目录。
+
+### 门禁
+
+- `check-regression-types.sh` 从 12 类扩到 21 类（新增 F–M + N–V + Y/Z/AA/AB），每类反例+正例自测，`gate.sh` 全 12 项 PASS。
+- 本轮自己踩到并修掉：JNI awk 块里的英文单引号提前闭合 shell 引号导致 gate 中途 syntax error（GATE_EXIT=2），已把 `bash -n scripts/gate.sh` 加进门禁。
+
+### 真机验证
+
+- 手机 V2551A（192.168.95.18）：新 CLI 发深路径+普通文件 2 个/37B，verdict=OK；发现手机端接收 0 字节文件仍报 No such file（部署版与工作区 CLI 同样失败，属手机端 APK 旧版本行为，非本轮改动引入）。
+- PC 构建机 SSH exec 已恢复，Windows 桌面壳交叉 cargo check/clippy 全过；真实 NSIS 打包见后续验证记录。
+
 # 更新日志
 
 > 面向使用者的变更记录。时间用 24 小时制、精确到分钟，同一版本只保留一条。

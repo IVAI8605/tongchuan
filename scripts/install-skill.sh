@@ -3,7 +3,8 @@
 # 技能由项目自身维护：改 skills/<name>/SKILL.md → 跑本脚本 → DSH 技能目录更新。
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-DEST="${DSH_HOME:-/vol1/1000/SSD/DSH/FeiYu Home/home}/skills"
+: "${DSH_HOME:?需要设置 DSH_HOME（例如 source env.sh 后再跑）}"
+DEST="${DSH_HOME}/skills"
 
 [ -d "$ROOT/skills" ] || { echo "仓库里没有 skills/ 目录"; exit 1; }
 

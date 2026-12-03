@@ -420,11 +420,29 @@ public final class Dest {
      * 优先按 externalstorage 的 docId 还原；相册/媒体类选择器给的是 MediaStore provider，
      * 改用它的 _data 列（在「所有文件访问」授权下可取到真实路径）。
      */
+    /** 路径是否落在 dir 内（含自身）。只做字符串前缀 + 边界判断，不跟随符号链接。 */
+    private static boolean isWithin(String path, String dir) {
+        if (path == null || dir == null) return false;
+        String p = new java.io.File(path).getAbsolutePath();
+        String d = new java.io.File(dir).getAbsolutePath();
+        return p.equals(d) || p.startsWith(d + java.io.File.separator);
+    }
+
     public static String resolveAnyPath(Context ctx, Uri uri) {
         // 分享菜单里有些来源给的是 file://（实测 adb 与个别文件管理器都这样）。
         // 已拿到「所有文件访问」时直接按路径读，否则交给下面的 provider 分支去试。
         if ("file".equals(uri.getScheme())) {
             String p = uri.getPath();
+            // file:// 可以指向本应用私有目录（identity.key、manage.pwd、trust.jsonl）。
+            // 外部 app 发 ACTION_SEND + file:// 指过来时，用户一不小心就会把这些发出去。
+            // 这里硬拒绝所有落在应用私有目录内的路径——分享文件一律走 content:// 授权。
+            if (p == null) return null;
+            String privateDir = ctx.getFilesDir().getAbsolutePath();
+            String dataDir = ctx.getApplicationInfo().dataDir;
+            if (isWithin(p, privateDir) || isWithin(p, dataDir)) {
+                android.util.Log.w("TONGCHUAN-DEST", "拒绝分享应用私有目录内的文件: " + p);
+                return null;
+            }
             return readable(p) ? p : null;
         }
         String p = resolveDocumentPath(uri);

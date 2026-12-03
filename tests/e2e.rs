@@ -1,3 +1,10 @@
+// 测试目录名带单调计数：只用 PID 时，PID 回收/同进程多用例会撞到上次残留的目录。
+static TC_TEST_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+fn tc_test_tag() -> String {
+    let n = TC_TEST_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("{}-{}", std::process::id(), n)
+}
+
 use std::collections::HashMap;
 use std::fs;
 use std::net::TcpListener;
@@ -21,7 +28,7 @@ fn test_dir(name: &str) -> PathBuf {
     let base = std::env::var("TC_TEST_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|_| std::env::temp_dir());
-    let p = base.join(format!("通传-验证/{}-{}", name, std::process::id()));
+    let p = base.join(format!("通传-验证/{}-{}", name, tc_test_tag()));
     fs::create_dir_all(&p).unwrap();
     p
 }
@@ -144,7 +151,18 @@ fn small_file_restarts_instead_of_resuming() {
     let part = dir.join("tiny.bin.tcpart");
     let map = PathBuf::from(format!("{}.map", part.to_string_lossy()));
     fs::write(&part, vec![0xffu8; 4096]).unwrap();
-    fs::write(&map, "0\n").unwrap();
+    // 位图必须是合法的 v3 头（块大小/文件大小/源哈希全对），否则 bitmap_matches
+    // 恒 false，小文件本来就无条件删残留，这个用例就永远绿、验不到任何东西。
+    fs::write(
+        &map,
+        format!(
+            "#tc-map v3 {} {} {}\n0\n",
+            BLOCK_SIZE,
+            data.len(),
+            hash_bytes(&data)
+        ),
+    )
+    .unwrap();
 
     let (listener, addr) = listener_and_addr();
     let dest2 = dest.clone();

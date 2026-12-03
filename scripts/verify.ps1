@@ -408,7 +408,7 @@ $results | ForEach-Object { Write-Output $_ }
 Write-Output ("TOTAL   {0}  passed={1} failed={2} skipped={3}" -f $(if ($failed -eq 0 -and $skipped -eq 0) { 'PASS' } else { 'FAIL' }), ($results.Count - $failed - $skipped), $failed, $skipped)
 Write-Output ("ARTIFACT_DIR {0}" -f $tmp)
 
-if ($failed -gt 0) {
+if ($failed -gt 0 -or $skipped -gt 0) {
     Write-Output '--- failure tail ---'
     foreach ($log in @($buildLog, $testLog, $recvErr, $recvLog)) {
         if (Test-Path $log) {

@@ -988,7 +988,8 @@ fn update_cmd(args: &[String]) -> Result<(), cli::error::CliError> {
             Ok(())
         }
         "download" => {
-            let dest = value(args, "--dest")?;
+            // 缺 --dest 是用法错误（退 2），不是运行错误（退 1）。
+            let dest = value(args, "--dest").map_err(|_| usage_err("missing --dest"))?;
             let res = tc_core::update::check(&current, api.as_deref(), timeout);
             if let Some(err) = res.error.clone() {
                 return Err(cli::error::from_peer_or_io(err));
@@ -2027,7 +2028,14 @@ fn run(args: &[String]) -> Result<(), cli::error::CliError> {
             // `tc help <cmd>` 给单命令详情；裸 `tc` / `tc help` 才给总帮助。
             let pos = positionals(args);
             match pos.get(1) {
-                Some(target) => print!("{}", cli::help::render_text(Some(target))),
+                Some(target) => {
+                    // `tc help foo` 以前打印 unknown 却返回 0，脚本误判成功。
+                    // 未知命令是用法错误，按约定退 2。
+                    if !cli::spec::commands().iter().any(|c| c.name == target) {
+                        return Err(usage_err(&format!("unknown command {target}")));
+                    }
+                    print!("{}", cli::help::render_text(Some(target)))
+                }
                 None => print!("{}", cli::help::render_text(None)),
             }
             Ok(())

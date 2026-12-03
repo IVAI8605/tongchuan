@@ -162,13 +162,13 @@ static COMMANDS: &[CmdSpec] = &[
         CmdSpec {
             name: "send",
             group: "传输",
-            usage: "tc send --to IP:PORT --dir PATH [--dir PATH...] [--peer-fp HEX] [--pair-code CODE] [--identity DIR] [--queue-dir DIR] [--history-dir DIR] [--retry] [--force] [--dest-id ID]",
+            usage: "tc send --to IP:PORT --dir PATH [--dir PATH...] [--peer-fp HEX] [--pair-code CODE] [--config FILE] [--identity DIR] [--queue-dir DIR] [--history-dir DIR] [--retry] [--force] [--dest-id ID]",
             args: SEND_ARGS,
         },
         CmdSpec {
             name: "dests",
             group: "传输",
-            usage: "tc dests --to IP:PORT [--peer-fp HEX] [--pair-code CODE] [--identity DIR]",
+            usage: "tc dests --to IP:PORT [--peer-fp HEX] [--pair-code CODE] [--identity DIR] [--config FILE]",
             args: DESTS_ARGS,
         },
         CmdSpec {
@@ -186,7 +186,7 @@ static COMMANDS: &[CmdSpec] = &[
         CmdSpec {
             name: "resend",
             group: "传输",
-            usage: "tc resend [--id ID|last] [--failed] [--history-dir DIR] [--pair-code CODE] [--identity DIR] [--retry] [--force] [--dest-id ID]",
+            usage: "tc resend [--id ID|last] [--failed] [--history-dir DIR] [--pair-code CODE] [--identity DIR] [--retry] [--force] [--dest-id ID] [--config FILE]",
             args: RESEND_ARGS,
         },
         CmdSpec {
@@ -216,13 +216,13 @@ static COMMANDS: &[CmdSpec] = &[
         CmdSpec {
             name: "flush",
             group: "传输",
-            usage: "tc flush --dir DIR [--window MIN] [--history-dir DIR]",
+            usage: "tc flush --dir DIR [--window MIN] [--history-dir DIR] [--config FILE]",
             args: FLUSH_ARGS,
         },
         CmdSpec {
             name: "trust",
             group: "设备与信任",
-            usage: "tc trust list|pending|approve FP|revoke FP|rename FP --alias NAME [--identity DIR | --config FILE]",
+            usage: "tc trust list|pending|approve FP|revoke FP|rename FP --alias NAME [--identity DIR | --config FILE] [--fp HEX]",
             args: TRUST_ARGS,
         },
         CmdSpec {

@@ -676,9 +676,10 @@ pub fn install_panic_hook(state: Arc<DaemonState>) {
             .location()
             .map(|l| format!("{}:{}", l.file(), l.line()))
             .unwrap_or_else(|| "-".into());
-        // 退出码按 Rust 默认 panic 退出码记 101，写死与实测保持一致
+        // 注意：被 catch_unwind 捕获的线程 panic 进程并不会退出（更不会是 101），
+        // 所以这里只记「panic 现场」，不再断言退出码，避免误导排障。
         let record = format!(
-            "{}\terror\t崩溃退出 退出码=101 位置={at} 原因={payload}\n--- 最后 20 行日志 ---\n{}--- 日志末尾 ---\n",
+            "{}\terror\tpanic 记录（未捕获时 Rust 默认退出码 101）位置={at} 原因={payload}\n--- 最后 20 行日志 ---\n{}--- 日志末尾 ---\n",
             now_secs(),
             tail_lines(&state.log_path, 20)
         );
@@ -881,7 +882,7 @@ mod tests {
         assert!(r.is_err());
 
         let text = fs::read_to_string(&st.log_path).unwrap();
-        assert!(text.contains("崩溃退出 退出码=101"));
+        assert!(text.contains("panic 记录（未捕获时 Rust 默认退出码 101）"));
         assert!(text.contains("验证崩溃留痕"));
         assert!(text.contains("崩溃前的最后一条"));
     }

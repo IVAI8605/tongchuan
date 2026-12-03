@@ -280,11 +280,26 @@ pub fn mirror_from_notes(notes: &str) -> Option<String> {
             .map(|(i, _)| i)
             .unwrap_or(rest.len());
         let token = rest[..end].trim_end_matches(['.', ',', ';', ')', '，', '。', '；', '*', '`']);
-        let lower = token.to_ascii_lowercase();
-        if lower.contains("123pan.com")
-            || lower.contains("123865.com")
-            || lower.contains("123684.com")
-            || lower.contains("123912.com")
+        // 按 host 精确匹配，不能用子串：`https://evil.example/123pan.com` 会命中
+        // contains 被当成官方镜像展示，用户一点就中招。只认域名本身或其子域。
+        let host = token
+            .split_once("://")
+            .map(|(_, rest)| rest)
+            .unwrap_or(token)
+            .split(['/', '?', '#'])
+            .next()
+            .unwrap_or("")
+            .rsplit('@')
+            .next()
+            .unwrap_or("")
+            .split(':')
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        const OFFICIAL_MIRRORS: &[&str] = &["123pan.com", "123865.com", "123684.com", "123912.com"];
+        if OFFICIAL_MIRRORS
+            .iter()
+            .any(|d| host == *d || host.ends_with(&format!(".{d}")))
         {
             return Some(token.to_string());
         }
@@ -394,6 +409,16 @@ pub fn download_asset(
     dest_dir: &Path,
     progress: impl FnMut(u64, u64),
 ) -> Result<DownloadReport, String> {
+    // 更新包必须走 https：SHA-256 虽来自 HTTPS API，但明文链接本身会被 DNS 污染/
+    // 透明代理劫持。通用 HTTP 客户端仍支持 http（其它用途），只在这里收紧。
+    if !asset
+        .url
+        .trim()
+        .to_ascii_lowercase()
+        .starts_with("https://")
+    {
+        return Err(format!("拒绝非 https 的更新包链接：{}", asset.url));
+    }
     download_with(asset, dest_dir, progress, |url, timeout, on_chunk| {
         http::download(url, timeout, on_chunk)
     })

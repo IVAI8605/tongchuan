@@ -24,20 +24,20 @@ fi
 mkdir -p "$TMPDIR"
 
 echo "== 1/7 格式（cargo fmt --check）=="
-if cargo fmt --all -- --check >/tmp/tc_fmt.$$ 2>&1; then ok fmt; else bad fmt; sed -n '1,40p' /tmp/tc_fmt.$$; fi
-rm -f /tmp/tc_fmt.$$
+if cargo fmt --all -- --check >"$TMPDIR"/tc_fmt.$$ 2>&1; then ok fmt; else bad fmt; sed -n '1,40p' "$TMPDIR"/tc_fmt.$$; fi
+rm -f "$TMPDIR"/tc_fmt.$$
 
 echo "== 2/7 Clippy（生产代码 -D warnings）=="
-if cargo clippy --workspace --lib --bins --all-features -- -D warnings >/tmp/tc_clippy.$$ 2>&1; then
+if cargo clippy --workspace --lib --bins --all-features -- -D warnings >"$TMPDIR"/tc_clippy.$$ 2>&1; then
   ok clippy
-else bad clippy; grep -E "^error|^warning: " /tmp/tc_clippy.$$ | head -40; fi
-rm -f /tmp/tc_clippy.$$
+else bad clippy; grep -E "^error|^warning: " "$TMPDIR"/tc_clippy.$$ | head -40; fi
+rm -f "$TMPDIR"/tc_clippy.$$
 
 echo "== 3/7 单元 + 端到端测试 =="
-if cargo test --workspace >/tmp/tc_test.$$ 2>&1; then
-  ok "test（$(grep -c 'test result: ok' /tmp/tc_test.$$) 组）"
-else bad test; grep -E "FAILED|panicked|error\[|test result: FAILED" /tmp/tc_test.$$ | head -30; fi
-rm -f /tmp/tc_test.$$
+if cargo test --workspace >"$TMPDIR"/tc_test.$$ 2>&1; then
+  ok "test（$(grep -c 'test result: ok' "$TMPDIR"/tc_test.$$) 组）"
+else bad test; grep -E "FAILED|panicked|error\[|test result: FAILED" "$TMPDIR"/tc_test.$$ | head -30; fi
+rm -f "$TMPDIR"/tc_test.$$
 
 echo "== 4/7 禁吞错 / 禁锁中毒 expect =="
 # 4a. 锁中毒 expect（跨线程 panic 会 abort 整个进程）——必须是 unwrap_or_else(into_inner) 或显式处理
@@ -53,45 +53,54 @@ echo "== 4c/7 JNI 导出 <-> Java 声明 一致性 =="
 jni_rs=crates/tc-jni/src/lib.rs
 jni_java=android/app/src/main/java/com/tongchuan/TcNative.java
 if [ -f "$jni_rs" ] && [ -f "$jni_java" ]; then
-  # Rust 侧：Java_com_tongchuan_TcNative_<name>，只取真正导出（有 #[no_mangle] 且非 _inner）
-  grep -B1 -E '^pub extern "system" fn Java_com_tongchuan_TcNative_' "$jni_rs" \
-    | grep -A1 '#\[no_mangle\]' | grep -oE 'Java_com_tongchuan_TcNative_[A-Za-z0-9_]+' \
-    | sed 's/Java_com_tongchuan_TcNative_//' | sort -u > /tmp/tc_jni_rs.$$
+  # Rust 侧：Java_com_tongchuan_TcNative_<name>，只取真正导出（有 #[no_mangle] 且非 _inner）。
+  # 不用 grep -B1：一旦在属性和 fn 之间插入 #[allow(...)] 或注释就会假 FAIL。
+  awk '
+    /#\[no_mangle\]/ { attr=NR }
+    /^pub extern "system" fn Java_com_tongchuan_TcNative_/ {
+      if (NR-attr <= 3 && attr>0) {
+        line=$0; sub(/^pub extern "system" fn /,"",line); sub(/\(.*/,"",line)
+        sub(/<.*/,"",line)   # 去掉生命周期参数
+        print line
+      }
+      attr=0
+    }
+  ' "$jni_rs" | sed 's/Java_com_tongchuan_TcNative_//' | sort -u > "$TMPDIR"/tc_jni_rs.$$
   # Java 侧：native 方法声明
   grep -oE '\bnative\b[^;]*\b([A-Za-z0-9_]+)\s*\(' "$jni_java" \
-    | grep -oE '[A-Za-z0-9_]+\s*\($' | tr -d ' (' | sort -u > /tmp/tc_jni_java.$$
-  missing=$(comm -13 /tmp/tc_jni_rs.$$ /tmp/tc_jni_java.$$ || true)
+    | grep -oE '[A-Za-z0-9_]+\s*\($' | tr -d ' (' | sort -u > "$TMPDIR"/tc_jni_java.$$
+  missing=$(comm -13 "$TMPDIR"/tc_jni_rs.$$ "$TMPDIR"/tc_jni_java.$$ || true)
   if [ -n "$missing" ]; then
     bad "Java 声明了但 Rust 未导出（会 UnsatisfiedLinkError）"; echo "$missing"
   else
-    extra=$(comm -23 /tmp/tc_jni_rs.$$ /tmp/tc_jni_java.$$ || true)
+    extra=$(comm -23 "$TMPDIR"/tc_jni_rs.$$ "$TMPDIR"/tc_jni_java.$$ || true)
     if [ -n "$extra" ]; then
       # 多余导出只是冗余，给提示不判失败
       echo "NOTE  多余导出（Java 未声明，不报错）：$(echo $extra)"
     fi
     ok "JNI 导出与 Java 声明一致"
   fi
-  rm -f /tmp/tc_jni_rs.$$ /tmp/tc_jni_java.$$
+  rm -f "$TMPDIR"/tc_jni_rs.$$ "$TMPDIR"/tc_jni_java.$$
 else
   echo "SKIP  JNI 一致性（找不到 $jni_rs 或 $jni_java）"
 fi
 
-echo "== 4d/7 回归类型静态检查（12 类）=="
+echo "== 4d/7 回归类型静态检查（21 类）=="
 # A–E：只读句柄写权限、TOML 转义路径、域名只取第一条地址、try_lock 中毒当忙、安卓单测。
 # F–M（2026-12-03 全项目巡检七轮补充）：shell 函数先调用后定义、限流 key 含端口、
 # 配对码比较早于限速、lossy 长度当偏移、截断只判变短、hash_cache 强开、
 # 数据连接读超时 None、Cookie 缺 HttpOnly/SameSite。
 # 脚本自带 --self-test（每类一个反例 + 一个正例），先证明检测有效、不误报，再扫仓库。
-if bash scripts/check-regression-types.sh >/tmp/tc_reg.$$ 2>&1; then
-  if bash scripts/check-regression-types.sh --self-test >/tmp/tc_reg_self.$$ 2>&1; then
-    ok "12 类静态回归检查（含每类自测）"
+if bash scripts/check-regression-types.sh >"$TMPDIR"/tc_reg.$$ 2>&1; then
+  if bash scripts/check-regression-types.sh --self-test >"$TMPDIR"/tc_reg_self.$$ 2>&1; then
+    ok "21 类静态回归检查（含每类自测）"
   else
-    bad "静态回归检查自测失败"; sed -n '1,20p' /tmp/tc_reg_self.$$
+    bad "静态回归检查自测失败"; sed -n '1,20p' "$TMPDIR"/tc_reg_self.$$
   fi
 else
-  bad "静态回归检查命中"; sed -n '1,30p' /tmp/tc_reg.$$
+  bad "静态回归检查命中"; sed -n '1,30p' "$TMPDIR"/tc_reg.$$
 fi
-rm -f /tmp/tc_reg.$$ /tmp/tc_reg_self.$$
+rm -f "$TMPDIR"/tc_reg.$$ "$TMPDIR"/tc_reg_self.$$
 
 echo "== 4e/7 安卓构建必须带 JVM 单测 =="
 # 2026-12-02：Updater/DeviceName/TcController/OpsLog 四组单测早就写在 app/src/test，
@@ -133,16 +142,16 @@ fi
 echo "== 5/7 明文密钥 / 私钥不进库 =="
 # 2026-12-01：原实现只 grep 文本 PEM，漏掉了 DER 形式的 identity.key（二进制里没有
 # "PRIVATE KEY" 字样）。现在按索引 blob 逐个查 PEM + DER，并跑一次自测防止检测本身失效。
-if bash scripts/check-private-keys.sh >/tmp/tc_keys.$$ 2>&1; then
-  if bash scripts/check-private-keys.sh --self-test >/tmp/tc_keys_self.$$ 2>&1; then
+if bash scripts/check-private-keys.sh >"$TMPDIR"/tc_keys.$$ 2>&1; then
+  if bash scripts/check-private-keys.sh --self-test >"$TMPDIR"/tc_keys_self.$$ 2>&1; then
     ok "no private key in tree（PEM + DER）"
   else
-    bad "私钥检测自测失败"; sed -n '1,20p' /tmp/tc_keys_self.$$
+    bad "私钥检测自测失败"; sed -n '1,20p' "$TMPDIR"/tc_keys_self.$$
   fi
 else
-  bad "private key blob"; sed -n '1,20p' /tmp/tc_keys.$$
+  bad "private key blob"; sed -n '1,20p' "$TMPDIR"/tc_keys.$$
 fi
-rm -f /tmp/tc_keys.$$ /tmp/tc_keys_self.$$
+rm -f "$TMPDIR"/tc_keys.$$ "$TMPDIR"/tc_keys_self.$$
 
 echo "== 6/7 安卓 release 包不得带调试后门 =="
 # MainActivity 是 exported（分享入口需要），任何「由 Intent 触发、能读私有目录/能外送文件」

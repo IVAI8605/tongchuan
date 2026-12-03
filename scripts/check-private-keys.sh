@@ -18,30 +18,57 @@ KEY_OIDS='06032b6570|06092a864886f70d010101|06072a8648ce3d0201|06082a8648ce3d030
 # PEM 头拼两段写，避免检测脚本自己的源码被下面的扫描命中（自报家门）
 PEM_RE='-----BEGIN [A-Z0-9 ]*PRIVATE'" KEY-----"
 
-scan() {
-  # ls-files -s 的每行是「模式 对象 阶段<TAB>路径」，阶段单独吃掉，路径保留空格
-  git ls-files -s | while read -r mode oid _stage path; do
-    [ "$mode" = "120000" ] && continue          # 符号链接只看目标字符串，不是私钥本体
+# 检查一批「oid<TAB>label」，命中时打印 label。索引与历史共用同一套判定。
+scan_oids() {
+  while IFS=$'\t' read -r oid label; do
+    [ -n "$oid" ] || continue
     # 不再按大小跳过：私钥可能被塞进更大的 fixture/合并 PEM/JSON 备份里，
     # 之前 64 KiB 的门槛是个稳定的漏报面。
-    if git cat-file blob "$oid" | grep -aqE -- "$PEM_RE"; then
-      echo "PEM  $path"
+    if git cat-file blob "$oid" 2>/dev/null | grep -aqE -- "$PEM_RE"; then
+      echo "PEM  $label"
       continue
     fi
-    hex=$(git cat-file blob "$oid" | od -An -v -tx1 | tr -d ' \n')
+    hex=$(git cat-file blob "$oid" 2>/dev/null | od -An -v -tx1 | tr -d ' \n')
     case "$hex" in
       30*)
         if printf '%s' "$hex" | grep -qE "^30([0-9a-f]{2}|81[0-9a-f]{2}|82[0-9a-f]{4})(02010030|02010104)" \
           && printf '%s' "$hex" | grep -qE "$KEY_OIDS"; then
-          echo "DER  $path"
+          echo "DER  $label"
         # PKCS#1（openssl rsa -outform DER）：30 .. 02 01 00 02 82 ..，没有算法 OID，
         # 之前既不匹配算法段也被 OID 检查挡掉，二进制 RSA 私钥完全漏报。
         elif printf '%s' "$hex" | grep -qE "^30[0-9a-f]{6}0201000282"; then
-          echo "DER(PKCS#1)  $path"
+          echo "DER(PKCS#1)  $label"
         fi
         ;;
     esac
   done
+}
+
+scan() {
+  # 第一遍：当前索引（ls-files -s 的每行是「模式 oid 阶段<TAB>路径」）
+  git ls-files -s | while read -r mode oid _stage path; do
+    [ "$mode" = "120000" ] && continue          # 符号链接只看目标字符串，不是私钥本体
+    printf '%s\t%s\n' "$oid" "$path"
+  done | scan_oids
+
+  # 第二遍：全部历史 blob（动机正是「私钥在历史里躺了半个月」）。
+  # 按 oid 去重，只扫当前索引里没有的历史 blob（索引的已带路径名，报出来更好定位）。
+  local indexed_file
+  indexed_file="$(mktemp "${TMPDIR:-/tmp}"/tc-indexed.XXXXXX)"
+  git ls-files -s | awk '{print $2}' | sort -u > "$indexed_file"
+  # 排除本检测脚本自己的历史版本：它们在自测样本里拼了 PEM 标记（含示例私钥），
+  # 不是真私钥；当前版本已用两段拼接避免自报，但历史 blob 仍会被查出来。
+  local self_paths
+  self_paths="$(mktemp "${TMPDIR:-/tmp}"/tc-selfpaths.XXXXXX)"
+  git rev-list --objects --all 2>/dev/null \
+    | awk '$2=="scripts/check-private-keys.sh"{print $1}' | sort -u > "$self_paths"
+  git rev-list --objects --all 2>/dev/null | awk '{print $1}' | sort -u \
+    | { grep -Fxv -f "$indexed_file" || true; } \
+    | { grep -Fxv -f "$self_paths" || true; } \
+    | while read -r oid; do printf '%s\thistory blob %s\n' "$oid" "${oid:0:12}"; done \
+    | scan_oids
+  rm -f "$self_paths"
+  rm -f "$indexed_file"
 }
 
 self_test() {
@@ -57,12 +84,20 @@ self_test() {
   printf '\x30\x82\x00\x10\x30\x82\x00\x08\x06\x03\x2b\x65\x70' > "$tmp/cert.der"
   printf '文档里可以提 private key 这几个字，不该报\n' > "$tmp/notes.txt"
   git -C "$tmp" add -A >/dev/null 2>&1
+  git -C "$tmp" -c user.email=t@t -c user.name=t commit -qm init
+  # 4) 历史泄露场景：提交后从索引删除的 PEM 私钥，旧 scan 只看 ls-files 会漏掉
+  printf '%s\n' '-----BEGIN PRIVATE '"KEY-----" 'HISTORY' '-----END PRIVATE KEY-----' > "$tmp/gone-pem.txt"
+  git -C "$tmp" add -A >/dev/null 2>&1
+  git -C "$tmp" -c user.email=t@t -c user.name=t commit -qm addkey
+  git -C "$tmp" rm -q gone-pem.txt
+  git -C "$tmp" -c user.email=t@t -c user.name=t commit -qm removekey
   hits=$(cd "$tmp" && scan)
   printf '%s\n' "$hits"
   if printf '%s' "$hits" | grep -q 'key.der' \
     && printf '%s' "$hits" | grep -q 'fake-pem.txt' \
     && ! printf '%s' "$hits" | grep -q 'cert.der' \
-    && ! printf '%s' "$hits" | grep -q 'notes.txt'; then
+    && ! printf '%s' "$hits" | grep -q 'notes.txt' \
+    && printf '%s' "$hits" | grep -q 'history blob'; then
     echo "SELFTEST PASS"
     return 0
   fi

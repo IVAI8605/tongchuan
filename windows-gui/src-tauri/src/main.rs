@@ -656,7 +656,15 @@ fn start_daemon(app: &tauri::AppHandle, d: &Daemon) -> Result<(), String> {
     // 绑定 Job Object：桌面壳退出/崩溃时系统连带结束 daemon，杜绝孤儿抢端口
     let job = attach_kill_on_close_job(pid);
     if job == 0 {
-        eprintln!("[通传] Job Object 绑定失败：壳退出后 daemon 可能变孤儿");
+        // 绑定失败就不要留一个无法随壳退出的 daemon：它会变成孤儿继续占
+        // 28718/28719，下次启动抢端口。杀掉刚起的进程并明确报错。
+        if let Some(mut c) = d.child.lock().unwrap().take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        return Err(
+            "Job Object 绑定失败，已撤销启动（壳退出后无法连带结束 daemon，怕留孤儿占端口）".into(),
+        );
     }
     *d.job.lock().unwrap() = Some(job);
     Ok(())
@@ -1066,7 +1074,20 @@ fn main() {
         if argv.len() >= pos + 3 {
             let addr = argv[pos + 1].clone();
             let fp = argv[pos + 2].clone();
-            let paths: Vec<String> = argv[pos + 3..].to_vec();
+            // Explorer 对驱动器根（C:\）代入 "%1" 时得到 `"C:\"`，末尾的 \" 被
+            // CommandLineToArgvW 当转义引号，参数变成 `C:\"` 无效路径。Windows 路径
+            // 不含引号，去掉尾部引号即可；盘符根再补回反斜杠。
+            let paths: Vec<String> = argv[pos + 3..]
+                .iter()
+                .map(|p| {
+                    let t = p.trim_end_matches('"');
+                    if t.len() == 2 && t.as_bytes()[1] == b':' {
+                        format!("{t}\\")
+                    } else {
+                        t.to_string()
+                    }
+                })
+                .collect();
             if paths.is_empty() {
                 message_box("没有拿到要发送的文件：请在资源管理器里先选中文件（或文件夹），再右键点「用通传发送到 …」。", "通传", 0x30);
                 std::process::exit(2);

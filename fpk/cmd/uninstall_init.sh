@@ -76,6 +76,16 @@ backup_one logs best-effort
 # 无 data-share 时 main.sh 的默认落点是 ${DATA_DIR}/通传接收（不是 received），
 # 里面可能有已经收到的文件，卸载会被平台一起删掉。
 backup_one 通传接收 best-effort
+# 向导自定义的子目录（.install-subdir）：无 data-share 时落点是 ${DATA_DIR}/<自定义名>，
+# 不备份就会在平台删 @appdata 时一起丢文件。用与 main.sh 相同的白名单清洗。
+if [ -s "${DATA_DIR}/.install-subdir" ]; then
+    _sub="$(head -n1 "${DATA_DIR}/.install-subdir" 2>/dev/null | tr -d '\r' | sed 's#[/\\].*##; s/^[[:space:]]*//; s/[[:space:]]*$//')"
+    _sub="$(printf '%s' "${_sub}" | tr -cd 'A-Za-z0-9_\-. \200-\377')"
+    _sub="$(printf '%s' "${_sub}" | sed 's/^\.*//; s/\.*$//')"
+    if [ -n "${_sub}" ] && [ "${_sub}" != "." ] && [ "${_sub}" != ".." ] && [ "${_sub}" != "通传接收" ]; then
+        backup_one "${_sub}" best-effort
+    fi
+fi
 
 # 关键身份文件最终校验：只有「源里确实有东西」时才要求备份非空。
 # 早期版本这里无条件要求非空，但 `cmd/main stop` 会先 mkdir -p identity，

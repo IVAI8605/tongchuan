@@ -1,3 +1,10 @@
+// 测试目录名带单调计数：只用 PID 时，PID 回收/同进程多用例会撞到上次残留的目录。
+static TC_TEST_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+fn tc_test_tag() -> String {
+    let n = TC_TEST_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("{}-{}", std::process::id(), n)
+}
+
 use std::process::Command;
 
 fn bin() -> Command {
@@ -166,7 +173,7 @@ fn json_output_for_core_commands() {
     assert!(v["count"].is_u64(), "count 应是数字");
 
     // identity：临时目录
-    let dir = std::env::temp_dir().join(format!("tc-cli-identity-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("tc-cli-identity-{}", tc_test_tag()));
     let out = bin()
         .args(["--json", "identity", "--dir", dir.to_str().unwrap()])
         .output()
@@ -340,7 +347,7 @@ fn non_utf8_arg_does_not_panic() {
 fn peer_rejection_exits_3() {
     use std::io::Write;
     // 起一个 closed 信任模式的接收端
-    let dir = std::env::temp_dir().join(format!("tc-exit3-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("tc-exit3-{}", tc_test_tag()));
     std::fs::create_dir_all(dir.join("dst")).unwrap();
     let src = dir.join("src");
     std::fs::create_dir_all(&src).unwrap();

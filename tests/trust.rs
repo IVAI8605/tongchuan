@@ -1,6 +1,13 @@
 //! 信任库 P1 验收：事件回放、撤销即时生效、重复批准幂等、坏行跳过、只追加不重写。
 //! 全部在系统临时目录内跑，互不干扰；测试产物按约定只建不删。
 
+// 测试目录名带单调计数：只用 PID 时，PID 回收/同进程多用例会撞到上次残留的目录。
+static TC_TEST_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+fn tc_test_tag() -> String {
+    let n = TC_TEST_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("{}-{}", std::process::id(), n)
+}
+
 use std::fs;
 use std::path::PathBuf;
 use tc_core::trust::{resolve_identity_dir, TrustStore};
@@ -10,7 +17,7 @@ const FP_A: &str = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1
 const FP_B: &str = "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2";
 
 fn dir(tag: &str) -> PathBuf {
-    let p = std::env::temp_dir().join(format!("tc-trust-{tag}-{}", std::process::id()));
+    let p = std::env::temp_dir().join(format!("tc-trust-{tag}-{}", tc_test_tag()));
     fs::create_dir_all(&p).unwrap();
     p
 }

@@ -11,6 +11,9 @@ const RESERVED_NAMES: &[&str] = &[
 ];
 
 const MAX_SEGMENT_LEN: usize = 255; // ext4 / APFS / NTFS 的通用上限
+                                    // 单条相对路径总长上限。三端交集：Windows MAX_PATH 260 去掉前缀/结尾余量，
+                                    // 留 240 字节给相对部分。深路径发到 Windows 会创建失败，发送前就拒绝并提示。
+const MAX_REL_PATH_BYTES: usize = 240;
 
 /// 把对端给的相对路径逐段清洗。
 /// 遇到 `..`、绝对路径、盘符、UNC 一律「拒绝」而不是改写：改写会掩盖攻击意图，排查时更难定位。
@@ -27,6 +30,7 @@ pub fn sanitize_relative(rel: &str) -> Result<PathBuf, String> {
     }
 
     let mut out = PathBuf::new();
+    let mut total = 0usize;
     for seg in rel.replace('\\', "/").split('/') {
         if seg.is_empty() || seg == "." {
             continue;
@@ -35,6 +39,12 @@ pub fn sanitize_relative(rel: &str) -> Result<PathBuf, String> {
             return Err(format!("path traversal rejected: {rel}"));
         }
         check_segment(seg)?;
+        total += seg.len() + 1; // +1 给分隔符
+        if total > MAX_REL_PATH_BYTES {
+            return Err(format!(
+                "path too long (>{MAX_REL_PATH_BYTES} bytes): {rel}"
+            ));
+        }
         out.push(seg);
     }
     if out.as_os_str().is_empty() {
@@ -58,8 +68,19 @@ fn check_segment(seg: &str) -> Result<(), String> {
     }
     // Win32 会把组件里的尾随空格/点当无意义剥掉，`con .txt` 的 stem 是 `con `（带空格），
     // 精确比较会漏。这里先 trim 掉尾部空格再比对，堵住 `con .txt` / `nul .log` 这类绕过。
-    let stem = seg
+    // Windows 会接受上标数字设备名（COM¹/COM²/COM³），ch.casefold 后仍是上标，
+    // 不在 ASCII 名单里就会放行。这里先把上标 ¹²³ 归一成 1/2/3 再比对。
+    let folded: String = seg
         .to_ascii_lowercase()
+        .chars()
+        .map(|c| match c {
+            '\u{00b9}' => '1',
+            '\u{00b2}' => '2',
+            '\u{00b3}' => '3',
+            other => other,
+        })
+        .collect();
+    let stem = folded
         .split('.')
         .next()
         .unwrap_or("")

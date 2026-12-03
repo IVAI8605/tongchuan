@@ -20,15 +20,17 @@ pub fn delays() -> Vec<Duration> {
 /// 解析退避表。写坏了（空串、全非数字）退回默认节奏：
 /// 宁可多等几轮，也不要静默变成「一次都不重试」，那是用户看不见的能力缺失。
 fn parse_delays(spec: Option<&str>) -> Vec<Duration> {
-    let list: Vec<u64> = spec
-        .unwrap_or("")
-        .split(',')
-        .filter_map(|p| p.trim().parse::<u64>().ok())
-        .collect();
-    let secs: Vec<u64> = if list.is_empty() {
-        DEFAULT_DELAYS_SECS.to_vec()
+    // 只要有一个片段写坏就整表退回默认：原来的 filter_map 逐项丢弃会让
+    // "30,bad,600" 悄悄变成 [30,600]，重试次数从 3 次变 2 次，用户完全看不见。
+    // 环境变量只用于离线验证，配置错了必须退回已知正确的默认节奏。
+    let parts: Vec<&str> = spec.unwrap_or("").split(',').map(|p| p.trim()).collect();
+    let secs: Vec<u64> = if parts
+        .iter()
+        .all(|p| !p.is_empty() && p.parse::<u64>().is_ok())
+    {
+        parts.iter().map(|p| p.parse::<u64>().unwrap()).collect()
     } else {
-        list
+        DEFAULT_DELAYS_SECS.to_vec()
     };
     secs.into_iter().map(Duration::from_secs).collect()
 }

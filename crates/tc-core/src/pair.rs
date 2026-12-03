@@ -322,7 +322,9 @@ impl PairPayload {
     /// 发送端本地判过期。接收端才是权威，这里留 ±5 分钟误差，
     /// 两端时钟差几分钟不该让用户白扫一次。
     pub fn locally_expired(&self, now: i64) -> bool {
-        now > self.exp + PAIR_CLOCK_SKEW_SECS
+        // exp 来自对端二维码（可能被构造为 i64::MAX），直接相加会溢出成负数，
+        // 于是「已过期」被判成「永不过期」。用 saturating_add 兜住。
+        now > self.exp.saturating_add(PAIR_CLOCK_SKEW_SECS)
     }
 
     /// 已过期但还在误差范围内：提示一下，但仍允许尝试。

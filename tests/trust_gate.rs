@@ -2,6 +2,13 @@
 //! 以及两端版本不匹配时必须给出可读提示。
 //! 全部走本机回环，不依赖真机与固定端口。
 
+// 测试目录名带单调计数：只用 PID 时，PID 回收/同进程多用例会撞到上次残留的目录。
+static TC_TEST_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+fn tc_test_tag() -> String {
+    let n = TC_TEST_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("{}-{}", std::process::id(), n)
+}
+
 use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
@@ -29,7 +36,7 @@ fn test_dir(tag: &str) -> PathBuf {
     let id = COUNTER.fetch_add(1, Ordering::SeqCst);
     let dir = std::env::temp_dir().join(format!(
         "tc-gate-{}-{}-{tag}-{id}",
-        std::process::id(),
+        tc_test_tag(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()

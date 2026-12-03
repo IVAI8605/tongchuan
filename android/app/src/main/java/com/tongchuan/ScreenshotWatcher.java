@@ -43,6 +43,11 @@ public final class ScreenshotWatcher {
         return seen.put(key, Boolean.TRUE) == null;
     }
 
+    /** 发送失败时撤销登记，让后续截图事件能重试这一张。 */
+    private static synchronized void unmarkSeen(String key) {
+        seen.remove(key);
+    }
+
     private static final List<FileObserver> observers = new ArrayList<>();
     private static long startedAt = 0;
 
@@ -111,9 +116,16 @@ public final class ScreenshotWatcher {
                     new Thread(() -> {
                         sleep(700);
                         if (!file.isFile() || file.lastModified() < startedAt - 1000) {
+                            unmarkSeen(key);
                             return;
                         }
-                        send(ctx, file);
+                        if (!send(ctx, file)) {
+                            // Android 12+ 后台起前台服务会被系统拒（FGS 限制），
+                            // 这时如果不撤销 seen，这张截图就永远不会被补发，
+                            // 而且只在 logcat 留痕，用户完全看不到。
+                            unmarkSeen(key);
+                            OpsLog.append(ctx, "截图自动发送失败（下次事件会重试）");
+                        }
                     }, "tc-shot-send").start();
                 }
             };
@@ -159,19 +171,21 @@ public final class ScreenshotWatcher {
         return out;
     }
 
-    private static void send(Context ctx, File file) {
+    /** @return 是否成功送入发送队列；失败要撤销 seen 让下次可重试。 */
+    private static boolean send(Context ctx, File file) {
         // 已有发送在跑时不要再起一个：并发 startForegroundService 会触发 SendService
         // 的早退分支，处理不当会崩进程。这里先判，避免截屏赶上手动发送时闪退。
         if (SendService.isRunning()) {
             Log.i(TAG, "已有发送在进行，本次截图暂不发送 " + file.getName());
-            return;
+            // 有发送在跑：不撤销 seen，避免把同一张截图反复送给下一个目标
+            return true;
         }
         SharedPreferences p = ctx.getSharedPreferences(Dest.PREFS, Context.MODE_PRIVATE);
         String addr = p.getString("send_addr", "");
         String fp = p.getString("send_fp", "");
         if (addr.isEmpty() || fp.isEmpty()) {
             Log.w(TAG, "截图未发送：还没有选择发送目标");
-            return;
+            return true; // 配置问题，重试也没用
         }
         try {
             JSONArray paths = new JSONArray();
@@ -179,8 +193,10 @@ public final class ScreenshotWatcher {
             SendService.start(ctx, addr, fp, paths.toString(), "",
                     ReceiverService.identityDir(ctx).getAbsolutePath(), DeviceName.friendly(ctx), false, "");
             Log.i(TAG, "截图已送入发送队列 " + file.getName());
+            return true;
         } catch (Exception e) {
             Log.w(TAG, "截图发送启动失败", e);
+            return false;
         }
     }
 

@@ -238,9 +238,20 @@ start() {
             echo "$$" >"${START_LOCK}/pid" 2>/dev/null || true
             got_lock=1; break
         fi
-        # 锁目录残留（上次 start 被杀）：超过 2 分钟就强夺
+        # 锁目录残留：先核对持锁者是否还活着（pid_is_ours），活着就继续等，
+        # 不给强夺——否则一次合法的慢 start（>2 分钟）会被第二个 start 抢锁，
+        # 两个 daemon 同时起抢端口。只有「持锁者已死」或「锁陈旧且无人持有」才清。
+        _lock_pid="$(cat "${START_LOCK}/pid" 2>/dev/null || true)"
+        if [ -n "${_lock_pid}" ] && ! pid_is_ours "${_lock_pid}"; then
+            rm -rf "${START_LOCK}" 2>/dev/null
+            continue
+        fi
+        if [ -n "${_lock_pid}" ] && pid_is_ours "${_lock_pid}"; then
+            sleep 1; continue
+        fi
+        # 没有 pid 文件的陈旧锁（上次在写 pid 前被杀）：超过 2 分钟才强夺
         if [ -n "$(find "${START_LOCK}" -maxdepth 0 -mmin +2 2>/dev/null)" ]; then
-            rmdir "${START_LOCK}" 2>/dev/null || rm -rf "${START_LOCK}" 2>/dev/null
+            rm -rf "${START_LOCK}" 2>/dev/null
             continue
         fi
         sleep 1

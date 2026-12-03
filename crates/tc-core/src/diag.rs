@@ -210,6 +210,18 @@ fn redact_history(text: &str) -> String {
                     {
                         obj.insert("peerFp".into(), serde_json::Value::String(short_fp(&fp)));
                     }
+                    // peer_id 是 hostname 的哈希，虽不是证书指纹，但跨会话稳定，
+                    // 随诊断包外泄等于给设备做长期可关联的标识。截成前 4 位。
+                    if let Some(pid) = obj
+                        .get_mut("peer_id")
+                        .and_then(|x| x.as_str().map(String::from))
+                    {
+                        let short: String = pid.chars().take(4).collect();
+                        obj.insert(
+                            "peer_id".into(),
+                            serde_json::Value::String(format!("{short}…")),
+                        );
+                    }
                 }
                 serde_json::to_string(&v).unwrap_or_else(|_| redact_hex_fingerprints(line))
             }

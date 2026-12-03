@@ -88,7 +88,10 @@ public class TcController {
     private volatile String seenLastRecv;
     private volatile boolean sendPaused;
     /** 用户点了取消：当前会话会被中断，后面排队的其它目标也不再开始 */
-    private volatile boolean sendAborted;
+    // 进程级标志：改成 static 后，改接收目录触发 activity.recreate() 时旧 Activity 的
+    // onDestroy 不再把正在跑的多目标发送一刀切中断（新 Activity 读到的仍是 false）。
+    // 真正要取消只由 confirmCancelSend 置位。
+    private static volatile boolean sendAborted;
 
     /** 软件内更新（v1.7.0）：检查/下载结果、已下载的安装包与取消标记 */
     private static final String UPDATE_PREFS = "tongchuan_update";
@@ -240,11 +243,10 @@ public class TcController {
     }
 
     public void onDestroy() {
+        // 只清 UI 回调，不置 sendAborted：recreate()（改接收目录/授权变化）会走这里，
+        // 一刀切会把正在跑的多目标发送拦腰截断。发送循环里的 uiPost 已有 isDestroyed()
+        // 保护，不会向已销毁的 Activity 投递。取消发送只由 confirmCancelSend 负责。
         uiTick.removeCallbacksAndMessages(null);
-        // 改接收目录会 recreate()：旧 Activity 销毁，但 tc-send / tc-send-progress 线程
-        // 还持有 activity 强引用在跑，不置标志就会泄漏整棵视图树，并向已销毁的 Activity
-        // 投递 runOnUiThread。置 sendAborted 让循环尽快退出。
-        sendAborted = true;
     }
 
     /**

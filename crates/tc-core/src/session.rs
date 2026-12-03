@@ -834,9 +834,26 @@ fn plan_layout(
     // .tcpart 改名走、第二个报 NotFound，最终整场 VerifyFail——合法输入被写坏。这里在回 ACK 前
     // 就明确拒绝，由上层回 Busy 说明原因，而不是把文件静默写坏。
     {
-        let mut seen: HashSet<&Path> = HashSet::new();
+        // 用户文件若就叫 `x.tcpart` / `x.map`，接收端 remove_residue 会把它当程序自己的
+        // 半成品删掉（真实丢数据）。在回 ACK 前拒绝这类文件名，比在接收端猜「是不是残留」可靠。
         for p in &final_paths {
-            if !seen.insert(p.as_path()) {
+            let n = p
+                .file_name()
+                .map(|x| x.to_string_lossy().to_ascii_lowercase())
+                .unwrap_or_default();
+            if n.ends_with(".tcpart") || n.ends_with(".map") {
+                return Err(io_err(format!(
+                    "文件名与通传内部半成品后缀冲突（{}），请改名后重发",
+                    p.display()
+                )));
+            }
+        }
+        let mut seen_keys: HashSet<String> = HashSet::new();
+        for p in &final_paths {
+            // 键用小写：大小写不敏感的文件系统（Windows/macOS 默认）上 `x` 与 `X`
+            // 是同一个文件，精确比较会漏判，两路并发写同一路径。
+            let key = p.to_string_lossy().to_lowercase();
+            if !seen_keys.insert(key) {
                 return Err(io_err(format!(
                     "duplicate destination path in one transfer: {}（两个源文件会落到同一位置，请在源端改名或分开传）",
                     p.display()
@@ -846,14 +863,14 @@ fn plan_layout(
         // 半成品命名空间也不能撞上任何正式文件名：清单里同时有 `x` 和 `x.tcpart` 时，
         // 收尾/让位逻辑会互相改名或覆盖。远程清单能构造这种交叉，必须在 ACK 前拒绝。
         for p in &part_paths {
-            if seen.contains(p.as_path()) {
+            if seen_keys.contains(&p.to_string_lossy().to_lowercase()) {
                 return Err(io_err(format!(
                     "清单里的正式文件名与半成品路径冲突（{}），请在源端改名后重发",
                     p.display()
                 )));
             }
             let map = PathBuf::from(format!("{}.map", p.to_string_lossy()));
-            if seen.contains(map.as_path()) {
+            if seen_keys.contains(&map.to_string_lossy().to_lowercase()) {
                 return Err(io_err(format!(
                     "清单里的正式文件名与位图路径冲突（{}），请在源端改名后重发",
                     map.display()

@@ -243,38 +243,197 @@ check_cookie_flags() {
   done
 }
 
+# ---- N 类：gate.sh 中间日志写死 /tmp（违反「构建缓存不写系统盘」）----
+check_gate_tmp_log() {
+  grep -nE '(>|>>)[[:space:]]*/tmp/' "$1" 2>/dev/null | sed "s|^|$1:|"
+}
+
+# ---- O 类：i64 时间直接相加（构造过的二维码可溢出，过期判成永不过期）----
+check_i64_time_add() {
+  grep -nE 'now[[:space:]]*>[[:space:]]*[A-Za-z_][A-Za-z0-9_.]*[[:space:]]*\+[[:space:]]*[A-Z_]+' "$1" 2>/dev/null \
+    | grep -v 'saturating_add' | grep -vE '^[[:space:]]*[0-9]+:[[:space:]]*//' | sed "s|^|$1:|"
+}
+
+# ---- P 类：环境变量解析用 filter_map 逐项丢弃（部分写坏悄悄缩短重试表）----
+check_partial_env_parse() {
+  grep -nE 'filter_map\([^)]*parse::' "$1" 2>/dev/null | sed "s|^|$1:|"
+}
+
+# ---- Q 类：verify.ps1 SKIP 仍 exit 0（TOTAL 显示 FAIL 但脚本返回成功）----
+check_ps_skip_exit() {
+  grep -nE 'if \(\$failed -gt 0\)[[:space:]]*\{' "$1" 2>/dev/null | sed "s|^|$1:|"
+}
+
+# ---- R 类：URL 用子串匹配域名（evil.com/123pan.com 被当官方镜像）----
+check_url_substring_match() {
+  grep -nE 'lower\.contains\("[^"]*\.com"\)|\.contains\("[^"]*\.com"\)' "$1" 2>/dev/null \
+    | grep -vE '^[[:space:]]*[0-9]+:[[:space:]]*//' | sed "s|^|$1:|"
+}
+
+# ---- S 类：从对端来的时间值直接相加（i64 溢出，过期判成永不过期）----
+# 与 O 类不同：O 只查 now > exp + CONST；这里查任何对端字段 + 常量的比较。
+check_untrusted_time_add() {
+  grep -nE '(exp|expires|expiry)[[:space:]]*\+[[:space:]]*[A-Z_]+' "$1" 2>/dev/null \
+    | grep -v 'saturating_add' | grep -vE '^[[:space:]]*[0-9]+:[[:space:]]*//' | sed "s|^|$1:|"
+}
+
+# ---- T 类：panic hook 断言退出码（catch_unwind 捕获时进程并未退出）----
+check_panic_hook_exitcode() {
+  grep -nE '崩溃退出.*退出码' "$1" 2>/dev/null \
+    | grep -vE 'assert!|test|测试' | sed "s|^|$1:|"
+}
+
+# ---- U 类：诊断导出未脱敏的 peer_id ----
+check_diag_peer_id_leak() {
+  # 只查 diag.rs 的 redact_history：里面若出现 peer_id 字段的读取却没截短就报。
+  # 数据结构定义（daemon.rs）和调用方（main.rs）不算。
+  case "$1" in *diag.rs) ;; *) return 0 ;; esac
+  awk '
+  /fn redact_history/ { in_fn=1 }
+  in_fn { buf=buf"\n"$0 }
+  in_fn && /^}/ {
+    if (buf ~ /peer_id/ && buf !~ /take[[:space:]]*\(/) {
+      printf "%s: diag redact_history 导出 peer_id 但未见截短\n", FILENAME
+    }
+    in_fn=0; buf=""
+  }
+  in_fn && /\}[[:space:]]*$/ && $0 !~ /^[[:space:]]*\}/ {
+    if (buf ~ /peer_id/ && buf !~ /take[[:space:]]*\(/) {
+      printf "%s: diag redact_history 导出 peer_id 但未见截短\n", FILENAME
+    }
+    in_fn=0; buf=""
+  }
+  ' "$1"
+}
+
+# ---- V 类：路径逐段校验但缺总长上限（深路径发到 Windows 创建失败）----
+check_no_path_total_limit() {
+  if grep -q 'MAX_SEGMENT_LEN' "$1" 2>/dev/null && ! grep -q 'MAX_REL_PATH_BYTES' "$1" 2>/dev/null; then
+    echo "$1: 只校验单段长度，缺整条路径总长上限"
+  fi
+}
+
+# ---- W 类：无障碍保活用 typeAllMask + 空回调（每次界面事件都唤醒进程）----
+check_a11y_allmask() {
+  grep -rn 'accessibilityEventTypes="typeAllMask"' android/app/src/main/res/xml/ 2>/dev/null \
+    | sed "s|^|$PWD/|"
+}
+
+# ---- X 类：Activity onDestroy 置取消发送标志（recreate 会截断多目标发送）----
+check_ondestroy_abort() {
+  awk '
+  /void onDestroy[[:space:]]*\(/ { in_fn=1 }
+  in_fn { buf=buf"\n"$0 }
+  in_fn && /sendAborted[[:space:]]*=/ {
+    if ($0 !~ /^[[:space:]]*\/\//) printf "%s: onDestroy 里置 sendAborted（recreate 会截断发送）\n", FILENAME
+  }
+  in_fn && /^[[:space:]]*}/ { in_fn=0; buf="" }
+  ' "$1"
+}
+
+# ---- Y 类：file:// 分享未排除应用私有目录（identity.key 可被外送）----
+check_file_uri_private() {
+  awk '
+  index($0, "file\".equals(uri.getScheme())") {
+    start=NR; buf=$0; left=12; next
+  }
+  start {
+    buf=buf"\n"$0; left--
+    if (buf ~ /getFilesDir|dataDir/) { start=0; next }
+    if (left<=0) { report(); start=0 }
+  }
+  function report() {
+    if (start>0) printf "%s:%d: file:// 分支未排除应用私有目录\n", FILENAME, start
+  }
+  END { report() }
+  ' "$1"
+}
+
+# ---- Z 类：截图 markSeen 后发送失败不撤销（永不补发）----
+check_screenshot_seen() {
+  awk '
+  /markSeen\(key\)/ { seen_line=NR }
+  /unmarkSeen\(key\)/ { unseen=1 }
+  END {
+    if (seen_line && !unseen) printf "%s:%d: markSeen 后未见 unmarkSeen（截图失败永不补发）\n", FILENAME, seen_line
+  }
+  ' "$1"
+}
+
+# 把命令替换结果按行收进数组：原来的 hits+=$(...) 会吃掉换行，
+# 多条命中拼成一行，定位很慢。
+add_hits() {
+  local out="$1"
+  [ -z "$out" ] && return 0
+  while IFS= read -r line; do
+    [ -n "$line" ] && hits+=("$line")
+  done <<< "$out"
+}
+
+# ---- AB 类：gate.sh 自身语法必须过 bash -n ----
+# 真实事故（本轮）：JNI 检查的 awk 单引号块里混进一个英文单引号（<'local>），
+# shell 提前闭合引号导致 gate.sh 运行到一半 syntax error 退出（GATE_EXIT=2），
+# 而 bash -n 没进门禁，是提交前手工发现才补上。
+check_gate_syntax() {
+  bash -n scripts/gate.sh 2>&1 | sed 's|^|gate.sh 语法错误: |'
+}
+
+# ---- AA 类：私钥检测只扫索引、不扫 git 历史（泄露动机正是历史里的私钥）----
+check_private_keys_no_history() {
+  if [ -f scripts/check-private-keys.sh ] && ! grep -q 'rev-list --objects' scripts/check-private-keys.sh 2>/dev/null; then
+    echo "scripts/check-private-keys.sh: 私钥检测未扫 git 历史"
+  fi
+}
+
 scan_repo() {
-  local hits=""
+  local -a hits=()
   # 同 check-private-keys：git 不可用或索引为空时不能返回「干净」
   if ! git rev-parse --git-dir >/dev/null 2>&1 || [ "$(git ls-files '*.rs' | wc -l | tr -d ' ')" = "0" ]; then
     echo "无法扫描：不是 git 工作区或索引里没有 .rs 文件"
     return 1
   fi
   while IFS= read -r f; do
-    hits+=$(check_win_readonly_handle "$f")
-    hits+=$(check_toml_escaped_path "$f")
-    hits+=$(check_single_address_only "$f")
-    hits+=$(check_lock_poison_as_busy "$f")
-    hits+=$(check_rate_key_includes_port "$f")
-    hits+=$(check_throttle_after_compare "$f")
-    hits+=$(check_lossy_len_as_offset "$f")
-    hits+=$(check_truncation_only_shrink "$f")
-    hits+=$(check_read_timeout_none "$f")
-    hits+=$(check_cookie_flags "$f")
+    add_hits "$(check_win_readonly_handle "$f")"
+    add_hits "$(check_toml_escaped_path "$f")"
+    add_hits "$(check_single_address_only "$f")"
+    add_hits "$(check_lock_poison_as_busy "$f")"
+    add_hits "$(check_rate_key_includes_port "$f")"
+    add_hits "$(check_throttle_after_compare "$f")"
+    add_hits "$(check_lossy_len_as_offset "$f")"
+    add_hits "$(check_truncation_only_shrink "$f")"
+    add_hits "$(check_read_timeout_none "$f")"
+    add_hits "$(check_cookie_flags "$f")"
+    add_hits "$(check_i64_time_add "$f")"
+    add_hits "$(check_partial_env_parse "$f")"
+    add_hits "$(check_url_substring_match "$f")"
+    add_hits "$(check_untrusted_time_add "$f")"
+    add_hits "$(check_panic_hook_exitcode "$f")"
+    add_hits "$(check_diag_peer_id_leak "$f")"
+    add_hits "$(check_no_path_total_limit "$f")"
   done < <(git ls-files '*.rs')
+  while IFS= read -r f; do
+    add_hits "$(check_ondestroy_abort "$f")"
+    add_hits "$(check_file_uri_private "$f")"
+    add_hits "$(check_screenshot_seen "$f")"
+  done < <(git ls-files 'android/app/src/main/java/**/*.java')
   # fpk/cmd 的 shell 脚本：函数定义顺序 + hash_cache 强开（Linux 上跑测试挡不住）
   while IFS= read -r f; do
-    hits+=$(check_shell_call_before_def "$f")
+    add_hits "$(check_shell_call_before_def "$f")"
   done < <(git ls-files '*.sh')
   # hash_cache 只写在 fpk/cmd 的配置片段里，且检查脚本自身带自测字面量，限定路径避免自扫
   while IFS= read -r f; do
-    hits+=$(check_hash_cache_forced "$f")
+    add_hits "$(check_hash_cache_forced "$f")"
   done < <(git ls-files 'fpk/cmd/*.sh')
+  # gate.sh 自身的中间日志路径
+  for f in scripts/gate.sh; do add_hits "$(check_gate_tmp_log "$f")"; done
+  # 安卓保活配置
+  add_hits "$(check_a11y_allmask)"
   # .ps1 里也会拼 TOML（verify.ps1 的 daemon 配置），双引号路径同样会踩转义坑
   while IFS= read -r f; do
-    hits+=$(grep -nE 'destination[[:space:]]*=[[:space:]]*"' "$f" 2>/dev/null | sed "s|^|$f:|")
+    add_hits "$(grep -nE 'destination[[:space:]]*=[[:space:]]*"' "$f" 2>/dev/null | sed "s|^|$f:|")"
+    add_hits "$(check_ps_skip_exit "$f")"
   done < <(git ls-files '*.ps1')
-  [ -z "$hits" ] || { printf '%s\n' "$hits"; return 1; }
+  [ "${#hits[@]}" -eq 0 ] || { printf '%s\n' "${hits[@]}"; return 1; }
   return 0
 }
 
@@ -434,6 +593,108 @@ EOF
   cat > "$tmp/good_m.rs" <<'EOF'
 fn m(sid: &str) { let cookie = format!("manage_session={sid}; Path=/; HttpOnly; SameSite=Strict"); }
 EOF
+  # N 反例 / 正例：中间日志写 /tmp
+  cat > "$tmp/bad_n.sh" <<'EOF'
+cargo test >/tmp/tc_test.$$ 2>&1
+EOF
+  cat > "$tmp/good_n.sh" <<'EOF'
+cargo test >"$TMPDIR"/tc_test.$$ 2>&1
+EOF
+  # O 反例 / 正例：i64 时间相加
+  cat > "$tmp/bad_o.rs" <<'EOF'
+fn o(now: i64, exp: i64) -> bool { now > exp + SKEW_SECS }
+EOF
+  cat > "$tmp/good_o.rs" <<'EOF'
+fn o(now: i64, exp: i64) -> bool { now > exp.saturating_add(SKEW_SECS) }
+EOF
+  # P 反例 / 正例：环境变量部分解析
+  cat > "$tmp/bad_p.rs" <<'EOF'
+fn p(spec: &str) -> Vec<u64> { spec.split(',').filter_map(|p| p.parse::<u64>().ok()).collect() }
+EOF
+  cat > "$tmp/good_p.rs" <<'EOF'
+fn p(spec: &str) -> Vec<u64> { spec.split(',').map(|p| p.parse().unwrap()).collect() }
+EOF
+  # Q 反例 / 正例：SKIP 仍 exit 0
+  cat > "$tmp/bad_q.ps1" <<'EOF'
+if ($failed -gt 0) { exit 1 }
+exit 0
+EOF
+  cat > "$tmp/good_q.ps1" <<'EOF'
+if ($failed -gt 0 -or $skipped -gt 0) { exit 1 }
+exit 0
+EOF
+  # R 反例 / 正例：URL 子串匹配域名
+  cat > "$tmp/bad_r.rs" <<'EOF'
+fn r(token: &str) -> bool { token.to_lowercase().contains("123pan.com") }
+EOF
+  cat > "$tmp/good_r.rs" <<'EOF'
+fn r(host: &str) -> bool { host == "123pan.com" || host.ends_with(".123pan.com") }
+EOF
+  # S 反例 / 正例：对端时间值直接相加
+  cat > "$tmp/bad_s.rs" <<'EOF'
+fn s(now: i64, exp: i64) -> bool { now > exp + SKEW }
+EOF
+  cat > "$tmp/good_s.rs" <<'EOF'
+fn s(now: i64, exp: i64) -> bool { now > exp.saturating_add(SKEW) }
+EOF
+  # T 反例 / 正例：panic hook 断言退出码
+  cat > "$tmp/bad_t.rs" <<'EOF'
+fn t() { let m = format!("崩溃退出 退出码=101"); record(m); }
+EOF
+  cat > "$tmp/good_t.rs" <<'EOF'
+fn t() { let m = format!("panic 记录（未捕获时默认退出码 101）"); record(m); }
+EOF
+  # U 反例 / 正例：diag peer_id 脱敏（文件名必须是 diag.rs）
+  cat > "$tmp/bad_u.rs" <<'EOF'
+fn redact_history(v: &mut Value) { let _ = v.get_mut("peer_id"); }
+EOF
+  cat > "$tmp/good_u.rs" <<'EOF'
+fn redact_history(v: &mut Value) { let p = v.get_mut("peer_id"); let s: String = p.chars().take(4).collect(); }
+EOF
+  # V 反例 / 正例：路径总长
+  cat > "$tmp/bad_v.rs" <<'EOF'
+const MAX_SEGMENT_LEN: usize = 255;
+fn v(rel: &str) -> bool { rel.len() > MAX_SEGMENT_LEN }
+EOF
+  cat > "$tmp/good_v.rs" <<'EOF'
+const MAX_SEGMENT_LEN: usize = 255;
+const MAX_REL_PATH_BYTES: usize = 240;
+fn v(rel: &str) -> bool { rel.len() > MAX_REL_PATH_BYTES }
+EOF
+  # X 反例 / 正例：onDestroy 置 sendAborted
+  cat > "$tmp/bad_x.java" <<'EOF'
+public void onDestroy() {
+    sendAborted = true;
+}
+EOF
+  cat > "$tmp/good_x.java" <<'EOF'
+public void onDestroy() {
+    uiTick.removeCallbacksAndMessages(null);
+}
+EOF
+  # Y 反例 / 正例：file:// 分支未排除私有目录
+  cat > "$tmp/bad_y.java" <<'EOF'
+if ("file".equals(uri.getScheme())) {
+    String p = uri.getPath();
+    return readable(p) ? p : null;
+}
+EOF
+  cat > "$tmp/good_y.java" <<'EOF'
+if ("file".equals(uri.getScheme())) {
+    String p = uri.getPath();
+    if (isWithin(p, ctx.getFilesDir().getAbsolutePath())) return null;
+    return readable(p) ? p : null;
+}
+EOF
+  # Z 反例 / 正例：markSeen 未撤销
+  cat > "$tmp/bad_z.java" <<'EOF'
+if (!markSeen(key)) return;
+send(ctx, file);
+EOF
+  cat > "$tmp/good_z.java" <<'EOF'
+if (!markSeen(key)) return;
+if (!send(ctx, file)) unmarkSeen(key);
+EOF
 
   local out rc=0
   out=$(check_win_readonly_handle "$tmp/bad_a.rs"); [ -n "$out" ] || { echo "SELFTEST FAIL A(bad) 未命中"; rc=1; }
@@ -461,6 +722,32 @@ EOF
   out=$(check_read_timeout_none "$tmp/good_l.rs"); [ -z "$out" ] || { echo "SELFTEST FAIL L(good) 误报"; rc=1; }
   out=$(check_cookie_flags "$tmp/bad_m.rs"); [ -n "$out" ] || { echo "SELFTEST FAIL M(bad) 未命中"; rc=1; }
   out=$(check_cookie_flags "$tmp/good_m.rs"); [ -z "$out" ] || { echo "SELFTEST FAIL M(good) 误报"; rc=1; }
+  out=$(check_gate_tmp_log "$tmp/bad_n.sh"); [ -n "$out" ] || { echo "SELFTEST FAIL N(bad) 未命中"; rc=1; }
+  out=$(check_gate_tmp_log "$tmp/good_n.sh"); [ -z "$out" ] || { echo "SELFTEST FAIL N(good) 误报"; rc=1; }
+  out=$(check_i64_time_add "$tmp/bad_o.rs"); [ -n "$out" ] || { echo "SELFTEST FAIL O(bad) 未命中"; rc=1; }
+  out=$(check_i64_time_add "$tmp/good_o.rs"); [ -z "$out" ] || { echo "SELFTEST FAIL O(good) 误报"; rc=1; }
+  out=$(check_partial_env_parse "$tmp/bad_p.rs"); [ -n "$out" ] || { echo "SELFTEST FAIL P(bad) 未命中"; rc=1; }
+  out=$(check_partial_env_parse "$tmp/good_p.rs"); [ -z "$out" ] || { echo "SELFTEST FAIL P(good) 误报"; rc=1; }
+  out=$(check_ps_skip_exit "$tmp/bad_q.ps1"); [ -n "$out" ] || { echo "SELFTEST FAIL Q(bad) 未命中"; rc=1; }
+  out=$(check_ps_skip_exit "$tmp/good_q.ps1"); [ -z "$out" ] || { echo "SELFTEST FAIL Q(good) 误报"; rc=1; }
+  out=$(check_url_substring_match "$tmp/bad_r.rs"); [ -n "$out" ] || { echo "SELFTEST FAIL R(bad) 未命中"; rc=1; }
+  out=$(check_url_substring_match "$tmp/good_r.rs"); [ -z "$out" ] || { echo "SELFTEST FAIL R(good) 误报"; rc=1; }
+  out=$(check_untrusted_time_add "$tmp/bad_s.rs"); [ -n "$out" ] || { echo "SELFTEST FAIL S(bad) 未命中"; rc=1; }
+  out=$(check_untrusted_time_add "$tmp/good_s.rs"); [ -z "$out" ] || { echo "SELFTEST FAIL S(good) 误报"; rc=1; }
+  out=$(check_panic_hook_exitcode "$tmp/bad_t.rs"); [ -n "$out" ] || { echo "SELFTEST FAIL T(bad) 未命中"; rc=1; }
+  out=$(check_panic_hook_exitcode "$tmp/good_t.rs"); [ -z "$out" ] || { echo "SELFTEST FAIL T(good) 误报"; rc=1; }
+  cp "$tmp/bad_u.rs" "$tmp/bad_u_diag.rs"; cp "$tmp/good_u.rs" "$tmp/good_u_diag.rs"
+  out=$(check_diag_peer_id_leak "$tmp/bad_u_diag.rs"); [ -n "$out" ] || { echo "SELFTEST FAIL U(bad) 未命中"; rc=1; }
+  out=$(check_diag_peer_id_leak "$tmp/good_u_diag.rs"); [ -z "$out" ] || { echo "SELFTEST FAIL U(good) 误报"; rc=1; }
+  out=$(check_no_path_total_limit "$tmp/bad_v.rs"); [ -n "$out" ] || { echo "SELFTEST FAIL V(bad) 未命中"; rc=1; }
+  out=$(check_no_path_total_limit "$tmp/good_v.rs"); [ -z "$out" ] || { echo "SELFTEST FAIL V(good) 误报"; rc=1; }
+  out=$(check_ondestroy_abort "$tmp/bad_x.java"); [ -n "$out" ] || { echo "SELFTEST FAIL X(bad) 未命中"; rc=1; }
+  out=$(check_ondestroy_abort "$tmp/good_x.java"); [ -z "$out" ] || { echo "SELFTEST FAIL X(good) 误报"; rc=1; }
+  out=$(check_file_uri_private "$tmp/bad_y.java"); [ -n "$out" ] || { echo "SELFTEST FAIL Y(bad) 未命中"; rc=1; }
+  out=$(check_file_uri_private "$tmp/good_y.java"); [ -z "$out" ] || { echo "SELFTEST FAIL Y(good) 误报"; rc=1; }
+  out=$(check_screenshot_seen "$tmp/bad_z.java"); [ -n "$out" ] || { echo "SELFTEST FAIL Z(bad) 未命中"; rc=1; }
+  out=$(check_screenshot_seen "$tmp/good_z.java"); [ -z "$out" ] || { echo "SELFTEST FAIL Z(good) 误报"; rc=1; }
+  out=$(check_private_keys_no_history); [ -z "$out" ] || { echo "SELFTEST FAIL AA(当前仓库) 误报"; rc=1; }
   [ "$rc" -eq 0 ] && echo "SELFTEST PASS"
   return "$rc"
 }

@@ -420,6 +420,14 @@ fn listen_ports_each(
             match sock.recv_from(&mut buf) {
                 Ok((n, from)) => {
                     if let Ok(a) = decode(&buf[..n]) {
+                        // 公告是 UDP、无需鉴权，指纹字段完全可伪造。虽然真正传输走
+                        // TLS 证书+信任门禁、不会把文件发给伪造者，但格式非法的指纹会
+                        // 污染设备列表并可能触发下游解析异常。先按 64-hex 校验。
+                        if a.fingerprint.len() != 64
+                            || !a.fingerprint.bytes().all(|b| b.is_ascii_hexdigit())
+                        {
+                            continue;
+                        }
                         if a.fingerprint == self_fingerprint {
                             continue; // 不把自己列进设备列表
                         }
