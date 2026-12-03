@@ -101,7 +101,8 @@ fi
 # 配置备份最多留 5 份：迁移块在 .done 标记生成前每次 start 都会备一份，
 # stop/start 循环多的机器能攒出十几个，小盘机器上纯属浪费。
 backup_cfg() {
-    cp -f "${CFG}" "${CFG}.bak-$(date +%Y%m%d-%H%M%S)" 2>/dev/null || return 0
+    # 备份名带纳秒：同一秒内多个迁移块会互相覆盖（实测 3 次备份只留 1 份）
+    cp -f "${CFG}" "${CFG}.bak-$(date +%Y%m%d-%H%M%S-%N)" 2>/dev/null || return 0
     local n=0 f
     for f in $(ls -1t "${CFG}".bak-* 2>/dev/null); do
         n=$((n + 1))
@@ -233,7 +234,10 @@ start() {
     START_LOCK="${DATA_DIR}/.start.lock"
     local i got_lock=0
     for i in $(seq 1 30); do
-        if mkdir "${START_LOCK}" 2>/dev/null; then got_lock=1; break; fi
+        if mkdir "${START_LOCK}" 2>/dev/null; then
+            echo "$$" >"${START_LOCK}/pid" 2>/dev/null || true
+            got_lock=1; break
+        fi
         # 锁目录残留（上次 start 被杀）：超过 2 分钟就强夺
         if [ -n "$(find "${START_LOCK}" -maxdepth 0 -mmin +2 2>/dev/null)" ]; then
             rmdir "${START_LOCK}" 2>/dev/null || rm -rf "${START_LOCK}" 2>/dev/null
@@ -245,8 +249,9 @@ start() {
         echo "ERROR: 另一个 start 正在执行（锁 ${START_LOCK}），本次退出" >&2
         return 1
     fi
-    # 不能用局部变量：trap 在函数返回后执行，local 已出作用域（set -u 下直接 unbound）
-    trap 'rmdir "${START_LOCK}" 2>/dev/null' EXIT
+    # 不能用局部变量：trap 在函数返回后执行，local 已出作用域（set -u 下直接 unbound）。
+    # 只删自己的锁：2 分钟强夺后，旧实例退出时不能把新实例的锁删掉。
+    trap 'if [ "$(cat "${START_LOCK}/pid" 2>/dev/null)" = "$$" ]; then rm -rf "${START_LOCK}" 2>/dev/null; fi' EXIT
     if running; then echo "already running (pid $(cat "${PID_FILE}"))"; report; return 0; fi
     echo "===== $(date '+%Y-%m-%d %H:%M:%S') start =====" >> "${OUT}"
     nohup "${BIN}" daemon --config "${CFG}" >> "${OUT}" 2>&1 < /dev/null &
@@ -255,7 +260,7 @@ start() {
         running || { sleep 1; continue; }
         # 进程在且端口就绪即算起来（有 curl 就探一下 /api/health，没有就直接放过）
         if command -v curl >/dev/null 2>&1; then
-            curl -fsS -o /dev/null "http://127.0.0.1:$(cfg_port manage "${WEB_PORT}")/api/health" 2>/dev/null && break
+            curl -fsS --max-time 2 -o /dev/null "http://127.0.0.1:$(cfg_port manage "${WEB_PORT}")/api/health" 2>/dev/null && break
         else
             break
         fi

@@ -36,7 +36,7 @@ scan() {
           echo "DER  $path"
         # PKCS#1（openssl rsa -outform DER）：30 .. 02 01 00 02 82 ..，没有算法 OID，
         # 之前既不匹配算法段也被 OID 检查挡掉，二进制 RSA 私钥完全漏报。
-        elif printf '%s' "$hex" | grep -qE "^30[0-9a-f]{6}02 0100 0282|^30[0-9a-f]{6}0201000282"; then
+        elif printf '%s' "$hex" | grep -qE "^30[0-9a-f]{6}0201000282"; then
           echo "DER(PKCS#1)  $path"
         fi
         ;;

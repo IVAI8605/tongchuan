@@ -104,10 +104,15 @@ final class SendLog {
             out.getFD().sync();
         } catch (Exception e) {
             android.util.Log.w("TONGCHUAN-SEND", "history compact failed: " + e.getClass().getSimpleName());
+            // 清理半截临时文件：留着会让下次 compact 直接覆盖，但日志里看到更清楚
+            //noinspection ResultOfMethodCallIgnored
+            tmp.delete();
             return;
         }
         if (!tmp.renameTo(f)) {
             android.util.Log.w("TONGCHUAN-SEND", "history compact rename failed");
+            //noinspection ResultOfMethodCallIgnored
+            tmp.delete();
         }
     }
 

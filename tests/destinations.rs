@@ -142,7 +142,7 @@ fn unknown_destination_is_rejected_before_transfer() {
 fn list_destinations_matches_config() {
     let root = test_dir("list");
     let (_hub, addr, _a, _b) = start_hub(&root);
-    let list = list_destinations(&PlainOpener { addr: addr }, None, local_device()).unwrap();
+    let list = list_destinations(&PlainOpener { addr }, None, local_device()).unwrap();
     let pairs: Vec<(String, String)> = list.into_iter().map(|d| (d.id, d.name)).collect();
     assert_eq!(
         pairs,

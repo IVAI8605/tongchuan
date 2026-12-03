@@ -233,7 +233,9 @@ fn redact_hex_fingerprints(line: &str) -> String {
             while i < bytes.len() && bytes[i].is_ascii_hexdigit() {
                 i += 1;
             }
-            if i - start == 64 {
+            if i - start >= 64 {
+                // 65/128 位（两个指纹连写、或前后粘了别的 hex）同样要截：
+                // 只认「恰好 64」的话，坏行里少个分隔符就整串漏出去。
                 out.push_str(&line[start..start + 8]);
                 out.push('…');
             } else {
@@ -345,5 +347,19 @@ mod tests {
             }
         }
         out
+    }
+    /// 坏行里的连续 hex 段：64 位、65 位、128 位都必须截短，不能只认恰好 64。
+    #[test]
+    fn redact_hex_handles_64_65_and_128_runs() {
+        let h64 = "a".repeat(64);
+        let h65 = "b".repeat(65);
+        let h128 = "c".repeat(128);
+        let out = redact_hex_fingerprints(&format!("x {h64} y {h65} z {h128}"));
+        assert!(out.contains("aaaaaaaa…"), "64 位应截成前 8 位: {out}");
+        assert!(out.contains("bbbbbbbb…"), "65 位也应截断: {out}");
+        assert!(out.contains("cccccccc…"), "128 位也应截断: {out}");
+        assert!(!out.contains(&"a".repeat(64)), "不能保留完整 64 位");
+        assert!(!out.contains(&"b".repeat(65)), "不能保留完整 65 位");
+        assert!(!out.contains(&"c".repeat(128)), "不能保留完整 128 位");
     }
 }

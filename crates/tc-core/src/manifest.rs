@@ -156,7 +156,21 @@ pub fn build_manifest_with_progress(
         let mut raw_files: Vec<(String, PathBuf)> = preset.clone();
         // 目录根才需要递归；文件根的文件清单已经在 plan_roots 里备好
         if raw_files.is_empty() {
-            collect(root_path, Path::new(""), 0, &mut dirs, &mut raw_files)?;
+            let mut skipped_links = 0usize;
+            collect(
+                root_path,
+                Path::new(""),
+                0,
+                &mut dirs,
+                &mut raw_files,
+                &mut skipped_links,
+            )?;
+            if skipped_links > 0 {
+                // 汇总一行：让用户知道少发了多少个链接目标（而不是静默少一整棵子树）
+                eprintln!(
+                    "WARN: 跳过 {skipped_links} 个目录联接/符号链接（不跟随，避免越界或成环）"
+                );
+            }
         }
         dirs.sort();
         raw_files.sort_by(|a, b| a.0.cmp(&b.0));
@@ -402,6 +416,7 @@ fn collect(
     depth: usize,
     dirs: &mut Vec<String>,
     out: &mut Vec<(String, PathBuf)>,
+    skipped_links: &mut usize,
 ) -> io::Result<()> {
     if depth > 64 {
         return Err(io::Error::new(
@@ -430,16 +445,15 @@ fn collect(
         // Windows 的目录联接（mklink /J）不是符号链接、is_dir() 又为 true，不排除就会
         // 把用户没选中的目录（甚至整盘）递归进清单，成环时还会一路扫到路径过长。
         // 跳过必须留痕：否则用户以为整棵树都发了，实际少了一整棵子树。
+        // 用计数而不是每个打一行：node_modules 这类树会有成百上千个链接，逐条打印会刷屏，
+        // Windows 右键入口还会把整屏 WARN 塞进错误弹窗。
         if skip_reparse_point(&kind) {
-            eprintln!(
-                "WARN: 跳过目录联接/符号链接（不跟随）: {}",
-                entry.path().display()
-            );
+            *skipped_links += 1;
             continue;
         }
         if kind.is_dir() {
             dirs.push(rel_text);
-            collect(root, &child_rel, depth + 1, dirs, out)?;
+            collect(root, &child_rel, depth + 1, dirs, out, skipped_links)?;
         } else if kind.is_file() {
             // 符号链接等其它类型直接跳过，避免接收端跟随链接写到目标目录之外
             out.push((rel_text, entry.path()));

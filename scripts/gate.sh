@@ -147,13 +147,18 @@ echo "== 6/7 安卓 release 包不得带调试后门 =="
 # MainActivity 是 exported（分享入口需要），任何「由 Intent 触发、能读私有目录/能外送文件」
 # 的调试通路都会变成后门：一条 adb am start 就能把 identity.key 发走（v1.6.2 实测复现过）。
 # 所以这里按「关键词」硬拦，不允许再出现这类入口。
-backdoor=$(git grep -nE 'tc_cmd|maybeRunProbe|TONGCHUAN-PROBE' -- 'android/app/src/main' 2>/dev/null \
-  | grep -v '^.*:[0-9]*: *//' || true)
-if [ -z "$backdoor" ]; then
-  ok "no intent-triggered debug backdoor"
+# git 不可用/索引为空时不能静默 PASS：那等于一条都没扫。
+if ! git rev-parse --git-dir >/dev/null 2>&1 || [ "$(git ls-files 'android/app/src/main' | wc -l | tr -d ' ')" = "0" ]; then
+  bad "不是 git 工作区或索引里没有安卓源码，后门检查无法执行"
 else
-  bad "发现 Intent 触发的调试后门（会把私有目录外送，必须删除）"
-  echo "$backdoor" | head -10
+  backdoor=$(git grep -nE 'tc_cmd|maybeRunProbe|TONGCHUAN-PROBE' -- 'android/app/src/main' 2>/dev/null \
+    | grep -v '^.*:[0-9]*: *//' || true)
+  if [ -z "$backdoor" ]; then
+    ok "no intent-triggered debug backdoor"
+  else
+    bad "发现 Intent 触发的调试后门（会把私有目录外送，必须删除）"
+    echo "$backdoor" | head -10
+  fi
 fi
 
 echo "== 7/7 fpk 打包自洽（可选）=="

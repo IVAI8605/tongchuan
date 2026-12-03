@@ -169,33 +169,39 @@ impl TrustStore {
         };
         // 落盘节流：同一指纹 5 分钟内只写一行，避免未信任设备反复重试把 trust.jsonl 刷爆。
         // 内存里的「待确认」仍每次更新，展示不受影响。
+        //
+        // 顺序：先查节流（只读）→ 再查全局配额 → 最后才记节流位置。
+        // 记位置必须放在两道闸都通过之后：攻击者每次换一张自签证书就是新指纹，
+        // 若先 insert 再查配额，节流表会被无限撑大（远程内存耗尽）。
         let now = ev.ts;
-        let should_append = {
+        let throttled = {
             let mut thr = self
                 .denied_throttle
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            match thr.get(&fp) {
-                Some(&t) if now.saturating_sub(t) < 300 => false,
-                _ => {
-                    thr.insert(fp.clone(), now);
-                    true
-                }
+            // 顺手清理过期条目并强制上限：这张表同样是对端可触发的内存面。
+            thr.retain(|_, t| now.saturating_sub(*t) < 300);
+            if thr.len() >= MAX_THROTTLE_ENTRIES {
+                // 只会在被大量不同指纹攻击时发生；清空只影响节流精度，不影响安全结论
+                thr.clear();
             }
+            matches!(thr.get(&fp), Some(&t) if now.saturating_sub(t) < 300)
         };
-        if !should_append {
+        if throttled {
             g.denied.insert(fp, ev);
             prune_denied(&mut g, MAX_DENIED_IN_MEMORY);
             return Ok(());
         }
-        // 节流键之外再加一道总量闸：攻击者每次换一张自签证书就是新指纹，只按指纹节流挡不住。
-        // 注意要放在「确定本次真要写盘」之后：否则一台吵闹设备会被节流重试白白烧光全局额度，
-        // 把其他设备的 denied 记录挤成只进内存。
         if !self.denied_global_allow() {
             g.denied.insert(fp, ev);
             prune_denied(&mut g, MAX_DENIED_IN_MEMORY);
             return Ok(());
         }
+        // 确定要写盘了，才记节流位置
+        self.denied_throttle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(fp.clone(), now);
         append_line(&self.path, &ev)?;
         force_reload(&self.path, &mut g)
     }
@@ -379,6 +385,7 @@ fn replay(path: &Path, g: &mut Inner) -> io::Result<()> {
     }
     g.peers = peers;
     g.denied = denied;
+    prune_denied(g, MAX_DENIED_IN_MEMORY);
     g.bad_lines = bad;
     Ok(())
 }
@@ -443,16 +450,20 @@ fn clip(s: &str, max: usize) -> String {
 
 /// 内存里「待确认」最多留这么多条：每个新指纹一条，攻击者换自签证书就能无限刷。
 const MAX_DENIED_IN_MEMORY: usize = 200;
+/// 节流表硬上限（每个指纹一条）。对端换证书就能产生新指纹，不设上限就是内存放大器。
+const MAX_THROTTLE_ENTRIES: usize = 4096;
 
 fn prune_denied(g: &mut Inner, max: usize) {
     if g.denied.len() <= max {
         return;
     }
-    let mut ts: Vec<i64> = g.denied.values().map(|e| e.ts).collect();
-    ts.sort_unstable();
-    // 把最旧的那部分删掉，只留最新 max 条
-    let cutoff = ts[ts.len() - max];
-    g.denied.retain(|_, e| e.ts >= cutoff);
+    // 不能按 ts 取 cutoff 再 retain：同一秒内的事件 ts 全相同，cutoff 会等于该 ts，
+    // retain 一条都删不掉（批量攻击时内存仍然无限涨）。这里按 (ts, key) 排序后精确截断。
+    let mut items: Vec<(i64, String)> = g.denied.iter().map(|(k, e)| (e.ts, k.clone())).collect();
+    items.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    for (_, k) in items.into_iter().skip(max) {
+        g.denied.remove(&k);
+    }
 }
 
 fn append_line(path: &Path, ev: &TrustEvent) -> io::Result<()> {
@@ -620,6 +631,38 @@ mod tests {
         assert!(store.is_trusted(fp).unwrap(), "带冒号格式批准后必须能查到");
         store.revoke(fp, "manual", "测试").unwrap();
         assert!(!store.is_trusted(fp).unwrap(), "revoke 也必须按规范键生效");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    /// 换指纹（换自签证书）刷 denied 时，节流表必须有硬上限，不能成为内存放大器。
+    #[test]
+    fn denied_throttle_is_bounded_under_fingerprint_churn() {
+        let dir = std::env::temp_dir().join(format!("tc-trust-churn-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = TrustStore::new(&dir);
+        // 5000 个不同指纹，每个都触发一次 denied
+        for i in 0..5000u32 {
+            let fp = format!("{:064x}", i);
+            let _ = store.record_denied(&fp, "dev", "linux", "test");
+        }
+        let thr_len = store
+            .denied_throttle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .len();
+        assert!(
+            thr_len <= MAX_THROTTLE_ENTRIES,
+            "节流表必须有上限，实际 {thr_len}"
+        );
+        let denied_len = store
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .denied
+            .len();
+        assert!(
+            denied_len <= MAX_DENIED_IN_MEMORY,
+            "内存里的待确认表也必须有上限，实际 {denied_len}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

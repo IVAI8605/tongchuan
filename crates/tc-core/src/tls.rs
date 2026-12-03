@@ -13,7 +13,7 @@ use rustls::{
 };
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 const CERT_FILE: &str = "identity.cer";
@@ -28,13 +28,35 @@ pub struct Identity {
 }
 
 /// 原子写：先写同目录临时文件再 rename，避免崩溃留下半截文件却仍“存在”。
-fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+///
+/// 临时名带 pid + 单调计数：同一进程两个线程若共用 `.{name}.tmp-<pid>`，会互相覆盖写入，
+/// 交错 rename 后可能得到「cert 来自 A、key 来自 B」。权限在创建时就设好（私钥 0600），
+/// 而不是落盘后再 chmod —— 那中间有个 0644 的窗口。
+fn write_atomic(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
     let name = path
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("identity");
-    let tmp = path.with_file_name(format!(".{name}.tmp-{}", std::process::id()));
-    fs::write(&tmp, bytes)?;
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_file_name(format!(".{name}.tmp-{}-{seq}", std::process::id()));
+    {
+        let mut o = fs::OpenOptions::new();
+        o.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            o.mode(mode);
+        }
+        #[cfg(not(unix))]
+        let _ = mode;
+        let mut f = o.open(&tmp)?;
+        f.write_all(bytes)?;
+        // rename 只换名字；掉电时临时文件内容可能还没落盘，会留下 0 字节 key/cer。
+        f.sync_all()?;
+    }
     match fs::rename(&tmp, path) {
         Ok(()) => Ok(()),
         Err(e) => {
@@ -42,6 +64,51 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
             Err(e)
         }
     }
+}
+
+/// 身份创建锁：同一进程用静态 Mutex，跨进程用 create_new 的锁文件。
+/// 首次创建时两个线程/进程同时看到「两个文件都不存在」，会各自生成一套证书对，
+/// 交错 rename 后变成 cert 来自 A、key 来自 B —— TLS 握手永久失败，设备表现为「谁都连不上」。
+struct IdentityLock(PathBuf);
+
+impl Drop for IdentityLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+fn acquire_identity_lock(dir: &Path) -> io::Result<IdentityLock> {
+    use std::time::Duration;
+    let path = dir.join(".identity.lock");
+    for _ in 0..50 {
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(mut f) => {
+                use std::io::Write;
+                let _ = writeln!(f, "{}", std::process::id());
+                return Ok(IdentityLock(path));
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                // 陈旧锁（上次进程被杀）：超过 30 秒就清掉重试
+                let stale = fs::metadata(&path)
+                    .and_then(|m| m.modified())
+                    .map(|t| t.elapsed().map(|d| d.as_secs() > 30).unwrap_or(false))
+                    .unwrap_or(false);
+                if stale {
+                    let _ = fs::remove_file(&path);
+                    continue;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::Error::other(
+        "等待身份文件锁超时（另一个进程正在创建身份）",
+    ))
 }
 
 /// 收紧身份文件的权限：私钥 0600、证书 0644、身份目录 0700（仅 unix；Windows 无此语义，跳过）。
@@ -68,6 +135,10 @@ impl Identity {
         fs::create_dir_all(dir)?;
         let cert_path = dir.join(CERT_FILE);
         let key_path = dir.join(KEY_FILE);
+        // 进程内串行 + 跨进程锁文件；拿到锁后重新判断文件是否存在（别的进程可能刚建好）
+        static IDENTITY_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _process_guard = IDENTITY_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let _file_lock = acquire_identity_lock(dir)?;
         let (cert_der, key_der) = match (cert_path.exists(), key_path.exists()) {
             (true, true) => (fs::read(&cert_path)?, fs::read(&key_path)?),
             (false, false) => {
@@ -77,11 +148,10 @@ impl Identity {
                 let c = cert.der().to_vec();
                 let k = key_pair.serialize_der();
                 // 原子落盘：先写临时文件再 rename，避免崩溃时留下半截 key/cer 却仍“存在”。
-                write_atomic(&cert_path, &c)?;
-                write_atomic(&key_path, &k)?;
-                // 私钥必须只有本人可读：默认 umask 022 会落成 0644，NAS 上其它本地用户可读，
-                // 拿到私钥+公开证书即可冒充本机 TLS 身份（对已信任设备做中间人）。对照 manage.pwd 的 0600。
-                harden_identity_files(dir, &cert_path, &key_path)?;
+                // 私钥创建时就 0600：默认 umask 022 会落成 0644，NAS 上其它本地用户可读，
+                // 拿到私钥+公开证书即可冒充本机 TLS 身份（对已信任设备做中间人）。
+                write_atomic(&cert_path, &c, 0o644)?;
+                write_atomic(&key_path, &k, 0o600)?;
                 (c, k)
             }
             // 只有一个存在 = 身份半损坏。绝不能静默重新生成：那会换掉指纹，
@@ -102,11 +172,25 @@ impl Identity {
                 )))
             }
         };
-        Ok(Self {
+        // 每次加载都收紧一次权限：老版本升级可能留下 0644 的私钥，
+        // 或上次在 chmod 之前被杀。失败不阻断（Windows 无此语义）。
+        let _ = harden_identity_files(dir, &cert_path, &key_path);
+        let id = Self {
             fingerprint: *blake3::hash(&cert_der).as_bytes(),
             cert_der,
             key_der,
-        })
+        };
+        // 校验 cert 与 key 是不是一对：rustls 在 with_single_cert 时会对不上直接报错。
+        // 并发创建被打断、文件被手工替换都会在这里暴露，而不是等到每次握手才失败。
+        server_config(&id).map_err(|e| {
+            io::Error::other(format!(
+                "身份文件不匹配（cert 与 key 不是一对，可能上次创建被并发打断）：{e}；\
+                 请从备份恢复，或同时删除 {} 与 {} 后重新生成（会换指纹）",
+                cert_path.display(),
+                key_path.display()
+            ))
+        })?;
+        Ok(id)
     }
 
     pub fn fingerprint_hex(&self) -> String {

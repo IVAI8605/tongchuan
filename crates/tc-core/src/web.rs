@@ -5,7 +5,7 @@ use crate::daemon::{DaemonState, PeerInfo};
 use crate::queue::now_secs;
 use crate::trust::{TrustEvent, TrustedPeer};
 use serde::Serialize;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
@@ -183,14 +183,16 @@ impl RateLimit {
 /// 会话 id 存内存，进程重启后需重新登录（局域网工具可接受）。
 pub struct WebAuth {
     pwd_path: PathBuf,
-    sessions: Mutex<HashSet<String>>,
+    /// 会话 id → 过期时间（Unix 秒）。之前只存 HashSet、永不过期：
+    /// 一台机器上别的东西拿到 Cookie 就能一直用到重启 daemon。
+    sessions: Mutex<HashMap<String, i64>>,
 }
 
 impl WebAuth {
     pub fn new(identity_dir: &Path) -> Self {
         WebAuth {
             pwd_path: identity_dir.join("manage.pwd"),
-            sessions: Mutex::new(HashSet::new()),
+            sessions: Mutex::new(HashMap::new()),
         }
     }
     fn pwd_is_set(&self) -> bool {
@@ -221,13 +223,34 @@ impl WebAuth {
         hash_pwd(&salt, pw) == h
     }
     fn new_session(&self) -> String {
+        /// 会话有效期：12 小时。局域网工具不需要「登录一次永久有效」。
+        const SESSION_TTL_SECS: i64 = 12 * 3600;
         let mut b = [0u8; 32];
         let _ = ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut b);
         let sid = hex(&b);
         if let Ok(mut g) = self.sessions.lock() {
-            g.insert(sid.clone());
+            // 顺手清理过期会话，避免表无限增长
+            let now = now_secs();
+            g.retain(|_, exp| *exp > now);
+            g.insert(sid.clone(), now + SESSION_TTL_SECS);
         }
         sid
+    }
+
+    /// 撤销一个会话（登出）。
+    fn drop_session(&self, headers: &HashMap<String, String>) {
+        let Some(v) = headers.get("cookie") else {
+            return;
+        };
+        for part in v.split(';') {
+            if let Some((k, val)) = part.split_once('=') {
+                if k.trim() == "manage_session" {
+                    if let Ok(mut g) = self.sessions.lock() {
+                        g.remove(val.trim());
+                    }
+                }
+            }
+        }
     }
     fn session_valid(&self, headers: &HashMap<String, String>) -> bool {
         let Some(v) = headers.get("cookie") else {
@@ -236,9 +259,13 @@ impl WebAuth {
         for part in v.split(';') {
             if let Some((k, val)) = part.split_once('=') {
                 if k.trim() == "manage_session" {
-                    if let Ok(g) = self.sessions.lock() {
-                        if g.contains(val.trim()) {
-                            return true;
+                    if let Ok(mut g) = self.sessions.lock() {
+                        let now = now_secs();
+                        if let Some(exp) = g.get(val.trim()).copied() {
+                            if exp > now {
+                                return true;
+                            }
+                            g.remove(val.trim());
                         }
                     }
                 }
@@ -280,7 +307,8 @@ fn json_content_type(headers: &HashMap<String, String>) -> bool {
 }
 
 fn unhex(s: &str) -> Option<Vec<u8>> {
-    if !s.len().is_multiple_of(2) || !s.is_ascii() {
+    // 用 % 而不是 is_multiple_of：后者 1.87 才稳定，会把 MSRV 抬到 1.87
+    if s.len() % 2 != 0 || !s.is_ascii() {
         return None;
     }
     // 按字节切：先确认整串 ASCII，`&s[i..i+2]` 才不会落在多字节字符中间 panic
@@ -439,7 +467,8 @@ fn list_dirs(path: &str, roots: &[PathBuf]) -> io::Result<DirListResp> {
         // 边读边截断：百万级目录若先全量收集再排序，几百 MB 的字符串能把 daemon 内存打爆，
         // 连带正在进行的传输一起挂。
         for entry in fs::read_dir(&base)? {
-            if dirs.len() >= MAX_SCAN && files.len() >= MAX_SCAN {
+            // 合并计数：只判断两类都满的话，「只有文件」的百万级目录仍会走完所有 entry
+            if dirs.len() + files.len() >= MAX_SCAN {
                 break;
             }
             let entry = entry?;
@@ -720,6 +749,18 @@ fn handle(
             .map(|a| a.ip().to_string())
             .unwrap_or_default();
         return handle_login(stream, state, auth, auth_limit, &body, &peer_key);
+    }
+
+    // 登出必须先于鉴权分支：它本身要读 Cookie 找到会话。GET 也接受，方便页面直接跳转。
+    if path == "/api/logout" {
+        auth.drop_session(&headers);
+        return write_response(
+            &mut stream,
+            200,
+            "application/json",
+            b"{\"ok\":true}".as_slice(),
+            Some("manage_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict"),
+        );
     }
 
     let authed = auth.session_valid(&headers);

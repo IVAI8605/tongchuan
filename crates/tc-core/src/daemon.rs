@@ -767,26 +767,34 @@ mod tests {
 
     #[test]
     fn destination_outside_allow_list_is_rejected() {
-        let mut c = Config::default();
-        c.destination = PathBuf::from("D:/elsewhere");
-        c.allow = vec![PathBuf::from("D:/allowed")];
+        let c = Config {
+            destination: PathBuf::from("D:/elsewhere"),
+            allow: vec![PathBuf::from("D:/allowed")],
+            ..Config::default()
+        };
         assert!(c.validate().is_err());
     }
 
     /// max_sessions / streams 写成 0 属于明显误配：启动即报错，别让它带着跑。
     #[test]
     fn zero_max_sessions_or_streams_is_rejected() {
-        let mut c = Config::default();
+        let c = Config::default();
         assert!(c.validate().is_ok(), "默认配置应通过校验");
 
-        c.max_sessions = 0;
+        // 用结构体更新而不是逐字段赋值（clippy::field_reassign_with_default）
+        let c0 = Config {
+            max_sessions: 0,
+            ..c.clone()
+        };
         assert_eq!(
-            c.validate().unwrap_err().kind(),
+            c0.validate().unwrap_err().kind(),
             io::ErrorKind::InvalidInput
         );
 
-        let mut c = Config::default();
-        c.streams = 0;
+        let c = Config {
+            streams: 0,
+            ..Config::default()
+        };
         assert_eq!(
             c.validate().unwrap_err().kind(),
             io::ErrorKind::InvalidInput

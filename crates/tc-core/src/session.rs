@@ -269,9 +269,10 @@ pub struct TrustGate {
     /// v0.20：二维码一次性令牌。None = 未启用（旧调用方行为不变）。
     /// 与生成二维码的界面共用同一个实例，界面撤销后这里立刻跟着失效。
     pub tokens: Option<Arc<crate::pair::PairTokens>>,
-    /// 静态配对码的失败节流：静态码是长期有效的，若不限速就成了在线穷举通道。
-    /// 记录 (窗口起点秒, 窗口内失败数)。
-    pair_fails: std::sync::Mutex<(i64, u32)>,
+    /// 静态配对码的失败节流：按**来源 IP** 分桶（key → (窗口起点秒, 窗口内失败数)）。
+    /// 全局单桶会被同网段任意主机刷错码锁死（可用性攻击）；不分桶则等于没有穷举防护
+    /// （6 位静态码只有 1e6 种，几十次/秒几小时可中）。正确码永远放行，限速只拦错的。
+    pair_fails: std::sync::Mutex<std::collections::HashMap<String, (i64, u32)>>,
 }
 
 impl TrustGate {
@@ -281,7 +282,7 @@ impl TrustGate {
             mode: std::sync::RwLock::new(mode),
             pair_code,
             tokens: None,
-            pair_fails: std::sync::Mutex::new((0, 0)),
+            pair_fails: std::sync::Mutex::new(std::collections::HashMap::new()),
         }
     }
 
@@ -292,6 +293,42 @@ impl TrustGate {
 
     pub fn current_mode(&self) -> TrustMode {
         *self.mode.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// 该来源 IP 在 60 秒窗口内是否已超过失败上限（只读，不改计数）。
+    /// 桶表加硬上限：换源地址刷失败不能把内存撑爆。
+    fn pair_throttled(&self, peer: Option<&str>) -> bool {
+        const WINDOW: i64 = 60;
+        const MAX_FAILS: u32 = 5;
+        let now = crate::queue::now_secs();
+        let key = peer.unwrap_or("unknown");
+        let mut g = self.pair_fails.lock().unwrap_or_else(|e| e.into_inner());
+        // 清掉窗口外的桶
+        g.retain(|_, (t, _)| now.saturating_sub(*t) < WINDOW);
+        match g.get(key) {
+            Some((t, n)) if now.saturating_sub(*t) < WINDOW => *n >= MAX_FAILS,
+            _ => false,
+        }
+    }
+
+    /// 记一次静态配对码失败（按来源 IP 分桶）。
+    fn pair_record_failure(&self, peer: Option<&str>) {
+        const WINDOW: i64 = 60;
+        const MAX_BUCKETS: usize = 512;
+        let now = crate::queue::now_secs();
+        let key = peer.unwrap_or("unknown").to_string();
+        let mut g = self.pair_fails.lock().unwrap_or_else(|e| e.into_inner());
+        g.retain(|_, (t, _)| now.saturating_sub(*t) < WINDOW);
+        // 桶数超限时整体清空：只会在被大量不同源地址攻击时发生，重置只影响精度不影响安全结论
+        if g.len() >= MAX_BUCKETS && !g.contains_key(&key) {
+            g.clear();
+        }
+        let e = g.entry(key).or_insert((now, 0));
+        if now.saturating_sub(e.0) >= WINDOW {
+            *e = (now, 1);
+        } else {
+            e.1 += 1;
+        }
     }
 
     /// 挂上一次性令牌表（v0.20 二维码配对）
@@ -307,6 +344,18 @@ impl TrustGate {
         fp: Option<[u8; 32]>,
         device: &DeviceInfo,
         pair_code: Option<&str>,
+    ) -> io::Result<GateVerdict> {
+        self.evaluate_with_peer(fp, device, pair_code, None)
+    }
+
+    /// 带来源地址的门禁判定：静态配对码的失败节流按来源 IP 分桶，避免一台主机刷错码
+    /// 把其他合法用户一起锁死，同时保留对单主机的穷举限制。
+    pub fn evaluate_with_peer(
+        &self,
+        fp: Option<[u8; 32]>,
+        device: &DeviceInfo,
+        pair_code: Option<&str>,
+        peer: Option<&str>,
     ) -> io::Result<GateVerdict> {
         let fp_hex = fp.map(|f| {
             let mut s = String::with_capacity(64);
@@ -351,30 +400,22 @@ impl TrustGate {
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty());
-        // 静态配对码限速：60 秒窗口内最多 5 次失败，超出直接拒绝，
-        // 免得长期有效的短码被无节流在线穷举（二维码那条已有同样限速）。
-        //
-        // 顺序很关键：必须先比较、再限速。限速器是进程级单桶（不区分来源 IP），
-        // 放在比较之前的话，同网段任意一台主机每分钟发 5 个错码就能把正确配对码
-        // 一起拒掉，还能无限续期——可用性攻击。正确码永远放行，限速只拦错的。
+        // 静态配对码限速：60 秒窗口内同一来源 IP 最多 5 次失败，超出直接拒绝。
+        // 必须放在「比较之前」才真的限制穷举（否则错码只是换个文案，猜测速率不变）；
+        // 按来源 IP 分桶则避免一台主机刷错码把其他合法用户一起锁死。
+        let guessing = configured.is_some() && pair_code.is_some();
+        if guessing && self.pair_throttled(peer) {
+            return Ok(GateVerdict::Deny(
+                "pair code rejected: 失败次数过多，请稍后再试".into(),
+            ));
+        }
         let pair_ok = match (configured, pair_code) {
             // 常量时间比较：别让「第几位不匹配」从耗时里漏出去
             (Some(expected), Some(got)) => crate::pair::ct_eq(expected.as_bytes(), got.as_bytes()),
             _ => false,
         };
-        if !pair_ok && configured.is_some() && pair_code.is_some() {
-            let now = crate::queue::now_secs();
-            let mut g = self.pair_fails.lock().unwrap_or_else(|e| e.into_inner());
-            if now - g.0 >= 60 {
-                *g = (now, 1);
-            } else {
-                g.1 += 1;
-            }
-            if g.1 > 5 {
-                return Ok(GateVerdict::Deny(
-                    "pair code rejected: 失败次数过多，请稍后再试".into(),
-                ));
-            }
+        if !pair_ok && guessing {
+            self.pair_record_failure(peer);
         }
         if pair_ok {
             if let Some(fp) = &fp_hex {
@@ -2306,7 +2347,7 @@ fn handle_session(
     if let Some(g) = gate.trust {
         // 会话层拿着与 CLI/管理页同一份信任库；撤销后下一场立即按新状态判定
         if let GateVerdict::Deny(reason) =
-            g.evaluate(gate.peer_fp, &device, pair_code.as_deref())?
+            g.evaluate_with_peer(gate.peer_fp, &device, pair_code.as_deref(), peer_addr)?
         {
             let _ = write_message(
                 ctrl,
@@ -2825,8 +2866,9 @@ pub struct HubReport {
 /// 超过这个时间还没来，说明对方已经放弃，继续占着名额没有意义。
 const DATA_WAIT_SECS: u64 = 60;
 /// 数据连接的空闲读超时：单次 read 等不到数据的上限（每次成功读到数据会自动重新计时）。
-/// 取 10 分钟——足够覆盖发送端暂停、慢盘读 8 MiB 大块，又不至于让死连接永久占名额。
-const DATA_IDLE_SECS: u64 = 600;
+/// 取 30 分钟——发送端的「暂停」是用户手动、无时限的，10 分钟会误杀长时间的暂停；
+/// 同时也不能彻底去掉，否则对端断网不发 RST 时 read_frame 会永久阻塞、占死一个会话名额。
+const DATA_IDLE_SECS: u64 = 1800;
 
 /// 并发接收入口（daemon 用）。
 /// 每条新连接先读第一条控制消息再分流：HELLO 建会话，DATA_HELLO 把连接交给对应会话。
@@ -3159,6 +3201,42 @@ mod tests {
             gate.evaluate(None, &dev, None).unwrap(),
             GateVerdict::Allow
         ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 静态配对码限速必须按来源 IP 分桶：同一 IP 错 5 次后第 6 次直接被拦；
+    /// 另一个 IP 不受影响（避免「一台主机刷错码锁死所有合法用户」的可用性攻击）。
+    #[test]
+    fn pair_code_throttle_is_per_peer() {
+        use std::sync::Arc;
+        let dir = std::env::temp_dir().join(format!("tc-gate-peer-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Arc::new(TrustStore::new(&dir));
+        let gate = TrustGate::new(store, TrustMode::Closed, Some("123456".into()));
+        let dev = crate::manifest::DeviceInfo {
+            id: "dev".into(),
+            name: "测试设备".into(),
+            platform: "windows".into(),
+        };
+        // 攻击者 IP：连错 5 次后第 6 次被限流
+        for _ in 0..5 {
+            let v = gate
+                .evaluate_with_peer(None, &dev, Some("000000"), Some("10.0.0.9:1"))
+                .unwrap();
+            assert!(matches!(v, GateVerdict::Deny(_)));
+        }
+        let v = gate
+            .evaluate_with_peer(None, &dev, Some("000000"), Some("10.0.0.9:1"))
+            .unwrap();
+        match v {
+            GateVerdict::Deny(r) => assert!(r.contains("失败次数过多"), "实际: {r}"),
+            _ => panic!("同一 IP 第 6 次错码必须被限流"),
+        }
+        // 另一个 IP 用正确码仍然放行
+        let v = gate
+            .evaluate_with_peer(None, &dev, Some("123456"), Some("10.0.0.8:1"))
+            .unwrap();
+        assert!(matches!(v, GateVerdict::Allow), "其他 IP 不应被牵连");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

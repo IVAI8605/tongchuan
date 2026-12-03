@@ -4,7 +4,7 @@ members = ["crates/tc-core", "crates/tc-jni"]
 resolver = "2"
 
 [workspace.package]
-version = "1.8.5"
+version = "1.8.6"
 rust-version = "1.83"
 edition = "2021"
 
@@ -12,6 +12,7 @@ edition = "2021"
 name = "tongchuan"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 
 [[bin]]
 name = "tc"

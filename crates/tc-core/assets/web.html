@@ -117,7 +117,7 @@ details[open] summary::after{content:"－"}
 <div class="wrap">
 <header>
   <div class="brand"><h1>通传</h1><p>局域网文件互传</p></div>
-  <div class="header-meta"><span class="version" id="ver">加载中</span><button id="qrTop" class="ghost" title="展示本机配对二维码">展示二维码</button></div>
+  <div class="header-meta"><span class="version" id="ver">加载中</span><button id="qrTop" class="ghost" title="展示本机配对二维码">展示二维码</button><button id="logoutBtn" class="ghost" title="退出登录">退出</button></div>
 </header>
 
 <div class="overview" aria-label="运行概览">
@@ -618,6 +618,10 @@ document.getElementById('qrTop').addEventListener('click',function(){var b=docum
 var _sm=document.getElementById('strictMode');
 if(_sm){api('/api/settings').then(function(r){return r.json()}).then(function(j){_sm.checked=(j.trust_mode==='closed')}).catch(function(){});
 _sm.addEventListener('change',function(){api('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({trustMode:_sm.checked?'closed':'open'})}).then(function(r){return r.json()}).then(function(){fill('trustMode','模式：'+(_sm.checked?'严格配对（closed）':'开放（open，发现即可传）'))}).catch(function(){})});}
+document.getElementById('logoutBtn').addEventListener('click',function(){
+  // 会话有 12 小时上限，但用户可以主动退出；后端会删掉会话并清 Cookie
+  fetch('/api/logout',{method:'POST'}).then(function(){location.reload()}).catch(function(){location.reload()})
+})
 status();history();logs();trust();loadTargets();sendStatus();pairLoad()
 setInterval(status,3000);setInterval(function(){history();logs();trust()},10000);setInterval(sendStatus,1000)
 </script>
