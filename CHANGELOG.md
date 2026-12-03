@@ -1,3 +1,22 @@
+## v1.8.13 — 2026-12-03
+
+> 手机端真机验证：构建 verify 包验证 0 字节文件接收，并修掉真机构建才暴露的 Java 编译错误。
+
+### 修复
+
+- **`ScreenshotWatcher` 调 `OpsLog.append` 少传参数**：上一轮改截图失败留痕时写成 2 参数，
+  但 `OpsLog.append` 要 3 个（ctx, op, JSONObject）。NAS 侧 gate 只跑 JVM 单测、不编译安卓 Java，
+  漏过了这个错误；真机 `assembleRelease` 才报「argument lists differ in length」。已补 `null` 第三参，
+  门禁加 AD 类（`OpsLog.append` 必须 3 参数）防复发。
+
+### 真机验证（手机 DUB-AL00）
+
+- PC/NAS 构建 `com.tongchuan.verify` 1.8.12 测试包（改 applicationId + 端口 28918/28919，不覆盖正式版），
+  NDK27 交叉编 .so + Gradle 8.11.1 打包，安装到手机与正式版 1.8.1 共存。
+- 用新 CLI 发 0 字节 + 普通文件到手机 verify 包的 28918 端口：**verdict=OK**，手机接收页实收 zero.bin（0 B）+ normal.txt（18 B）。
+  **确认 0 字节文件接收失败是手机端旧 APK（1.8.1）引起，升级到含 v1.8.3 修复的版本即解决。**
+- 归档 verify APK 到 `release-v1.8.11/tongchuan-1.8.12-android-verify.apk`。
+
 ## v1.8.12 — 2026-12-03
 
 > 低危遗留项收尾：把 #18（反向代理抢设管理密码）做了可落地的小修，并归档 v1.8.11 Windows 产物。

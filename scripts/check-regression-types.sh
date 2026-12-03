@@ -370,6 +370,21 @@ add_hits() {
   done <<< "$out"
 }
 
+# ---- AD 类：OpsLog.append 必须是 3 参数（ctx, op, JSONObject）----
+# 真实事故（本轮真机构建抓到）：ScreenshotWatcher 写了 2 参数，NAS 侧 gate 只跑 JVM 单测
+# 不编译安卓 Java，所以漏过；PC 真机 gradle assembleRelease 才报「argument lists differ in length」。
+check_opslog_arity() {
+  grep -nE 'OpsLog\.append\(' "$1" 2>/dev/null \
+    | grep -vE '^[[:space:]]*[0-9]+:[[:space:]]*//' \
+    | while IFS= read -r line; do
+        args=${line#*OpsLog.append(}; args=${args%%)*}
+        commas=$(printf '%s' "$args" | tr -cd ',' | wc -c | tr -d ' ')
+        if [ "$commas" != "2" ]; then
+          printf '%s:%s: OpsLog.append 参数个数不对（应为 3 个，实际逗号数 %s）\n' "$1" "${line%%:*}" "$commas"
+        fi
+      done
+}
+
 # ---- AC 类：/api/setup 只判 loopback 不判代理头（反代后外网可抢设管理密码）----
 check_setup_no_proxy_guard() {
   if grep -q 'fn handle_setup' "$1" 2>/dev/null \
@@ -768,6 +783,15 @@ fn handle_setup(peer: Option<SocketAddr>, h: &Headers) {
 EOF
   out=$(check_setup_no_proxy_guard "$tmp/bad_ac.rs"); [ -n "$out" ] || { echo "SELFTEST FAIL AC(bad) 未命中"; rc=1; }
   out=$(check_setup_no_proxy_guard "$tmp/good_ac.rs"); [ -z "$out" ] || { echo "SELFTEST FAIL AC(good) 误报"; rc=1; }
+  cat > "$tmp/bad_ad.java" <<'EOF'
+OpsLog.append(ctx, "失败");
+EOF
+  cat > "$tmp/good_ad.java" <<'EOF'
+OpsLog.append(ctx, "失败", null);
+OpsLog.append(ctx, "完成", e);
+EOF
+  out=$(check_opslog_arity "$tmp/bad_ad.java"); [ -n "$out" ] || { echo "SELFTEST FAIL AD(bad) 未命中"; rc=1; }
+  out=$(check_opslog_arity "$tmp/good_ad.java"); [ -z "$out" ] || { echo "SELFTEST FAIL AD(good) 误报"; rc=1; }
   [ "$rc" -eq 0 ] && echo "SELFTEST PASS"
   return "$rc"
 }

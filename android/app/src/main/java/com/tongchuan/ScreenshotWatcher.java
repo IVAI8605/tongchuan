@@ -124,7 +124,7 @@ public final class ScreenshotWatcher {
                             // 这时如果不撤销 seen，这张截图就永远不会被补发，
                             // 而且只在 logcat 留痕，用户完全看不到。
                             unmarkSeen(key);
-                            OpsLog.append(ctx, "截图自动发送失败（下次事件会重试）");
+                            OpsLog.append(ctx, "截图发送失败", null);
                         }
                     }, "tc-shot-send").start();
                 }
