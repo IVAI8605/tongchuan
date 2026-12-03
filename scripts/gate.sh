@@ -151,13 +151,24 @@ echo "== 6/7 安卓 release 包不得带调试后门 =="
 if ! git rev-parse --git-dir >/dev/null 2>&1 || [ "$(git ls-files 'android/app/src/main' | wc -l | tr -d ' ')" = "0" ]; then
   bad "不是 git 工作区或索引里没有安卓源码，后门检查无法执行"
 else
-  backdoor=$(git grep -nE 'tc_cmd|maybeRunProbe|TONGCHUAN-PROBE' -- 'android/app/src/main' 2>/dev/null \
-    | grep -v '^.*:[0-9]*: *//' || true)
-  if [ -z "$backdoor" ]; then
-    ok "no intent-triggered debug backdoor"
+  # 先单独判 git grep 的退出码：0=有命中 / 1=没命中 / 其它=执行失败。
+  # 直接 `| grep -v ... || true` 会把 git grep 自身的错误也吞成「没命中」。
+  if git grep -qE 'tc_cmd|maybeRunProbe|TONGCHUAN-PROBE' -- 'android/app/src/main' 2>/dev/null; then
+    backdoor=$(git grep -nE 'tc_cmd|maybeRunProbe|TONGCHUAN-PROBE' -- 'android/app/src/main' 2>/dev/null \
+      | grep -v '^.*:[0-9]*: *//' || true)
+    if [ -z "$backdoor" ]; then
+      ok "no intent-triggered debug backdoor"
+    else
+      bad "发现 Intent 触发的调试后门（会把私有目录外送，必须删除）"
+      echo "$backdoor" | head -10
+    fi
   else
-    bad "发现 Intent 触发的调试后门（会把私有目录外送，必须删除）"
-    echo "$backdoor" | head -10
+    rc=$?
+    if [ "${rc}" -eq 1 ]; then
+      ok "no intent-triggered debug backdoor"
+    else
+      bad "git grep 执行失败（退出码 ${rc}），后门检查无法执行"
+    fi
   fi
 fi
 

@@ -53,6 +53,8 @@ struct Inner {
     /// daemon 常驻期间别的进程（CLI / 管理页）改了文件，靠它发现并重放。
     stamp: Option<(u128, u64)>,
     bad_lines: u64,
+    /// 已消费到的文件字节偏移：增量重放只读这之后新追加的行，避免每次落盘都整份重放。
+    offset: u64,
 }
 
 pub struct TrustStore {
@@ -76,6 +78,7 @@ impl TrustStore {
                 denied: BTreeMap::new(),
                 stamp: None,
                 bad_lines: 0,
+                offset: 0,
             }),
             denied_throttle: Mutex::new(BTreeMap::new()),
             denied_global: Mutex::new((0, 0)),
@@ -197,6 +200,25 @@ impl TrustStore {
             prune_denied(&mut g, MAX_DENIED_IN_MEMORY);
             return Ok(());
         }
+        // 文件总量闸：denied 是审计用的，不该无限增长把应用数据卷填满
+        // （攻击者用 200 张证书每 5 分钟一刷，约 20 MB/天，且没有自然清理）。
+        // 超过上限后只保留内存里的「待确认」，并告警一次。
+        const MAX_TRUST_FILE_BYTES: u64 = 32 * 1024 * 1024;
+        let file_len = fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0);
+        if file_len > MAX_TRUST_FILE_BYTES {
+            static WARNED: std::sync::atomic::AtomicBool =
+                std::sync::atomic::AtomicBool::new(false);
+            if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                eprintln!(
+                    "WARN: {} 已超过 {} MiB，拒绝记录只保留在内存里（不影响信任判定；可人工归档该文件）",
+                    self.path.display(),
+                    MAX_TRUST_FILE_BYTES / 1024 / 1024
+                );
+            }
+            g.denied.insert(fp, ev);
+            prune_denied(&mut g, MAX_DENIED_IN_MEMORY);
+            return Ok(());
+        }
         // 确定要写盘了，才记节流位置
         self.denied_throttle
             .lock()
@@ -314,80 +336,87 @@ impl TrustStore {
         if cur == g.stamp {
             return Ok(());
         }
-        replay(&self.path, g)?;
+        reload_incremental(&self.path, g)?;
         g.stamp = cur;
         Ok(())
     }
 }
 
-/// 强制重放：自己刚写过文件，不能指望文件系统时间戳立刻变化。
-///
-/// 顺序很关键：先取 stamp → 再 replay。反过来（replay 后取 stamp）会漏掉「两步之间
-/// 别的进程追加的一条 revoke」——内存里没有这次撤销，stamp 却已经是新的，下一次
-/// reload_locked 看到 stamp 相同直接返回，撤销被永久漏判。
-/// 重放后若 stamp 又变了，说明期间有人写入，重试几轮；仍不一致就退回「下次 reload 再处理」。
+/// 强制增量重放：自己刚写过文件，不能指望文件系统时间戳立刻变化。
 fn force_reload(path: &Path, g: &mut Inner) -> io::Result<()> {
-    for _ in 0..3 {
-        let before = file_stamp(path)?;
-        replay(path, g)?;
-        let after = file_stamp(path)?;
-        if before == after {
-            g.stamp = after;
-            return Ok(());
-        }
+    reload_incremental(path, g)
+}
+
+/// 按文件偏移增量重放：只读上次之后新追加的完整行。
+///
+/// 之前每次 record_denied 都整份 `read_to_string` + 逐行解析（O(文件大小)，且全程持
+/// `inner` 锁）。攻击者把 trust.jsonl 刷大之后，每次落盘都要重放整文件，新会话的
+/// `is_trusted` 和管理页查询全被堵在锁后面 —— daemon 表现为越来越慢直到卡死。
+fn reload_incremental(path: &Path, g: &mut Inner) -> io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom};
+    let stamp = file_stamp(path)?;
+    let len = match fs::metadata(path) {
+        Ok(m) => m.len(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => 0,
+        Err(e) => return Err(e),
+    };
+    if len < g.offset {
+        // 文件被截断/重写（手工清理、从备份恢复）：只能从头重建
+        g.offset = 0;
+        g.peers.clear();
+        g.denied.clear();
+        g.bad_lines = 0;
     }
-    // 文件一直在被别人写：这次重放的内容可能已过期，把 stamp 置空逼下次 reload 重放，
-    // 宁可多读一次也不能漏掉撤销。
-    g.stamp = None;
+    if len > g.offset {
+        let mut f = fs::File::open(path)?;
+        f.seek(SeekFrom::Start(g.offset))?;
+        let mut buf = Vec::new();
+        f.take(len - g.offset).read_to_end(&mut buf)?;
+        let text = String::from_utf8_lossy(&buf);
+        // 只消费到最后一个完整行：写入方可能正写到一半
+        let complete_len = text.rfind('\n').map(|i| i + 1).unwrap_or(0);
+        for line in text[..complete_len].lines() {
+            apply_line(g, line);
+        }
+        g.offset += complete_len as u64;
+    }
+    prune_denied(g, MAX_DENIED_IN_MEMORY);
+    g.stamp = stamp;
     Ok(())
 }
 
-fn replay(path: &Path, g: &mut Inner) -> io::Result<()> {
-    let text = match fs::read_to_string(path) {
-        Ok(t) => t,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(e),
-    };
-    let mut peers = BTreeMap::new();
-    let mut denied = BTreeMap::new();
-    let mut bad = 0u64;
-    for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        match serde_json::from_str::<TrustEvent>(line) {
-            // 手工编辑出错、旧版本写的坏行：跳过并计数，绝不能让整张表读废
-            Ok(mut ev) => {
-                // denied 不进信任表，只喂「待确认」；无指纹的记录直接算坏行
-                if ev.op == "denied" {
-                    match normalize_fp(&ev.fp) {
-                        Ok(fp) => {
-                            ev.fp = fp.clone();
-                            let keep_new = denied
-                                .get(&fp)
-                                .map(|old: &TrustEvent| old.ts <= ev.ts)
-                                .unwrap_or(true);
-                            if keep_new {
-                                denied.insert(fp, ev);
-                            }
-                        }
-                        Err(_) => bad += 1,
-                    }
-                    continue;
-                }
-                if !apply(&mut peers, &ev) {
-                    bad += 1;
-                }
-            }
-            Err(_) => bad += 1,
-        }
+/// 应用一行事件（增量重放与全量重放共用）。
+fn apply_line(g: &mut Inner, line: &str) {
+    let line = line.trim();
+    if line.is_empty() {
+        return;
     }
-    g.peers = peers;
-    g.denied = denied;
-    prune_denied(g, MAX_DENIED_IN_MEMORY);
-    g.bad_lines = bad;
-    Ok(())
+    match serde_json::from_str::<TrustEvent>(line) {
+        // 手工编辑出错、旧版本写的坏行：跳过并计数，绝不能让整张表读废
+        Ok(mut ev) => {
+            if ev.op == "denied" {
+                match normalize_fp(&ev.fp) {
+                    Ok(fp) => {
+                        ev.fp = fp.clone();
+                        let keep_new = g
+                            .denied
+                            .get(&fp)
+                            .map(|old: &TrustEvent| old.ts <= ev.ts)
+                            .unwrap_or(true);
+                        if keep_new {
+                            g.denied.insert(fp, ev);
+                        }
+                    }
+                    Err(_) => g.bad_lines += 1,
+                }
+                return;
+            }
+            if !apply(&mut g.peers, &ev) {
+                g.bad_lines += 1;
+            }
+        }
+        Err(_) => g.bad_lines += 1,
+    }
 }
 
 fn apply(map: &mut BTreeMap<String, TrustedPeer>, ev: &TrustEvent) -> bool {
@@ -663,6 +692,33 @@ mod tests {
             denied_len <= MAX_DENIED_IN_MEMORY,
             "内存里的待确认表也必须有上限，实际 {denied_len}"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    /// 增量重放：另一个实例追加的 add/revoke 必须被读到；文件被截断后要能从头重建。
+    #[test]
+    fn incremental_reload_picks_up_external_writes_and_handles_truncation() {
+        let dir = std::env::temp_dir().join(format!("tc-trust-incr-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = TrustStore::new(&dir);
+        let b = TrustStore::new(&dir);
+        let fp = format!("{:064x}", 7);
+        a.approve(&fp, "手机", "dev", "linux", "manual").unwrap();
+        // b 之前没读过文件，第一次查询会全量读入
+        assert!(b.is_trusted(&fp).unwrap(), "b 应读到 a 写入的信任");
+        // a 撤销后，b 的增量重放必须看到
+        a.revoke(&fp, "manual", "test").unwrap();
+        assert!(!b.is_trusted(&fp).unwrap(), "b 应看到撤销");
+        // 再批准 → 再撤销，多轮增量读
+        for _ in 0..3 {
+            a.approve(&fp, "", "dev", "linux", "manual").unwrap();
+            assert!(b.is_trusted(&fp).unwrap());
+            a.revoke(&fp, "manual", "test").unwrap();
+            assert!(!b.is_trusted(&fp).unwrap());
+        }
+        // 文件被截断：b 必须从头重建，而不是抱着旧 offset
+        std::fs::write(dir.join(TRUST_FILE), b"").unwrap();
+        assert!(!b.is_trusted(&fp).unwrap());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

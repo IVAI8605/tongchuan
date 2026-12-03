@@ -52,7 +52,15 @@ fn write_atomic(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
         }
         #[cfg(not(unix))]
         let _ = mode;
-        let mut f = o.open(&tmp)?;
+        // 上次 SIGKILL 可能留下同名 tmp（PID 复用时会撞名）：删掉重建，别直接失败。
+        let mut f = match o.open(&tmp) {
+            Ok(f) => f,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                let _ = fs::remove_file(&tmp);
+                o.open(&tmp)?
+            }
+            Err(e) => return Err(e),
+        };
         f.write_all(bytes)?;
         // rename 只换名字；掉电时临时文件内容可能还没落盘，会留下 0 字节 key/cer。
         f.sync_all()?;
@@ -98,7 +106,19 @@ fn acquire_identity_lock(dir: &Path) -> io::Result<IdentityLock> {
                     .map(|t| t.elapsed().map(|d| d.as_secs() > 30).unwrap_or(false))
                     .unwrap_or(false);
                 if stale {
-                    let _ = fs::remove_file(&path);
+                    // 不能直接 remove：两个进程同时判定 stale 会互相删掉对方刚创建的锁，
+                    // 双双进入创建区。rename 到唯一名字只有一个能成功，另一个继续等。
+                    let nanos = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_nanos())
+                        .unwrap_or(0);
+                    let aside = dir.join(format!(
+                        ".identity.lock.stale-{}-{nanos}",
+                        std::process::id()
+                    ));
+                    if fs::rename(&path, &aside).is_ok() {
+                        let _ = fs::remove_file(&aside);
+                    }
                     continue;
                 }
                 std::thread::sleep(Duration::from_millis(100));
@@ -135,12 +155,21 @@ impl Identity {
         fs::create_dir_all(dir)?;
         let cert_path = dir.join(CERT_FILE);
         let key_path = dir.join(KEY_FILE);
+        // 快路径：两个文件都已存在 = 创建方已完成两次原子 rename，直接读，不抢锁。
+        // 这样身份目录只读（如容器只读挂载）时也能用，而不是因为写不了锁文件而失败。
+        if cert_path.exists() && key_path.exists() {
+            return Self::finish(dir, &cert_path, &key_path);
+        }
         // 进程内串行 + 跨进程锁文件；拿到锁后重新判断文件是否存在（别的进程可能刚建好）
         static IDENTITY_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _process_guard = IDENTITY_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let _file_lock = acquire_identity_lock(dir)?;
-        let (cert_der, key_der) = match (cert_path.exists(), key_path.exists()) {
-            (true, true) => (fs::read(&cert_path)?, fs::read(&key_path)?),
+        if cert_path.exists() && key_path.exists() {
+            return Self::finish(dir, &cert_path, &key_path);
+        }
+        match (cert_path.exists(), key_path.exists()) {
+            // 理论上到不了（锁内已判过），保守起见还是走读文件
+            (true, true) => {}
             (false, false) => {
                 let CertifiedKey { cert, key_pair } =
                     generate_simple_self_signed(vec!["localhost".into()])
@@ -152,7 +181,6 @@ impl Identity {
                 // 拿到私钥+公开证书即可冒充本机 TLS 身份（对已信任设备做中间人）。
                 write_atomic(&cert_path, &c, 0o644)?;
                 write_atomic(&key_path, &k, 0o600)?;
-                (c, k)
             }
             // 只有一个存在 = 身份半损坏。绝不能静默重新生成：那会换掉指纹，
             // 所有按旧指纹 pin/信任的对端全部认不出本机（表现为「突然谁都不认识本机」）。
@@ -172,9 +200,16 @@ impl Identity {
                 )))
             }
         };
+        Self::finish(dir, &cert_path, &key_path)
+    }
+
+    /// 读入（或刚写好的）两个文件，收紧权限并校验配对关系。
+    fn finish(dir: &Path, cert_path: &Path, key_path: &Path) -> io::Result<Self> {
+        let cert_der = fs::read(cert_path)?;
+        let key_der = fs::read(key_path)?;
         // 每次加载都收紧一次权限：老版本升级可能留下 0644 的私钥，
         // 或上次在 chmod 之前被杀。失败不阻断（Windows 无此语义）。
-        let _ = harden_identity_files(dir, &cert_path, &key_path);
+        let _ = harden_identity_files(dir, cert_path, key_path);
         let id = Self {
             fingerprint: *blake3::hash(&cert_der).as_bytes(),
             cert_der,

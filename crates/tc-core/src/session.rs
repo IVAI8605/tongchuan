@@ -295,17 +295,34 @@ impl TrustGate {
         *self.mode.read().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// 限速桶的键：只取来源 **IP**，不能带端口。
+    /// `peer_addr` 是 `SocketAddr::to_string()`（`192.168.1.9:54321`），每次新建连接的
+    /// 源端口都不同；拿整串当键的话攻击者换一条连接就换一个桶，限速等于没有。
+    fn pair_bucket_key(peer: Option<&str>) -> String {
+        let Some(p) = peer else {
+            return "unknown".to_string();
+        };
+        // IPv6 是 "[::1]:1234"：去掉末尾的 ":port" 再去掉方括号
+        if let Some((host, _port)) = p.rsplit_once(':') {
+            host.trim_start_matches('[')
+                .trim_end_matches(']')
+                .to_string()
+        } else {
+            p.to_string()
+        }
+    }
+
     /// 该来源 IP 在 60 秒窗口内是否已超过失败上限（只读，不改计数）。
     /// 桶表加硬上限：换源地址刷失败不能把内存撑爆。
     fn pair_throttled(&self, peer: Option<&str>) -> bool {
         const WINDOW: i64 = 60;
         const MAX_FAILS: u32 = 5;
         let now = crate::queue::now_secs();
-        let key = peer.unwrap_or("unknown");
+        let key = Self::pair_bucket_key(peer);
         let mut g = self.pair_fails.lock().unwrap_or_else(|e| e.into_inner());
         // 清掉窗口外的桶
         g.retain(|_, (t, _)| now.saturating_sub(*t) < WINDOW);
-        match g.get(key) {
+        match g.get(&key) {
             Some((t, n)) if now.saturating_sub(*t) < WINDOW => *n >= MAX_FAILS,
             _ => false,
         }
@@ -316,12 +333,18 @@ impl TrustGate {
         const WINDOW: i64 = 60;
         const MAX_BUCKETS: usize = 512;
         let now = crate::queue::now_secs();
-        let key = peer.unwrap_or("unknown").to_string();
+        let key = Self::pair_bucket_key(peer);
         let mut g = self.pair_fails.lock().unwrap_or_else(|e| e.into_inner());
         g.retain(|_, (t, _)| now.saturating_sub(*t) < WINDOW);
-        // 桶数超限时整体清空：只会在被大量不同源地址攻击时发生，重置只影响精度不影响安全结论
+        // 桶数超限时只淘汰最旧的一个：整体 clear 会让攻击者用 512 个源地址重置自己的计数
         if g.len() >= MAX_BUCKETS && !g.contains_key(&key) {
-            g.clear();
+            if let Some(oldest) = g
+                .iter()
+                .min_by_key(|(_, (t, _))| *t)
+                .map(|(k, _)| k.clone())
+            {
+                g.remove(&oldest);
+            }
         }
         let e = g.entry(key).or_insert((now, 0));
         if now.saturating_sub(e.0) >= WINDOW {
@@ -2021,7 +2044,7 @@ impl DataConn for AcceptNext<'_> {
                     // 首包的 30/60 秒限时不该继续约束整场传输（发送端暂停/慢盘读大块），
                     // 但也不能彻底去掉：没有读超时的话，对端断网不发 RST 时
                     // read_frame 会永久阻塞，占死一个会话名额（open 模式下任何同网段设备都能做到）。
-                    // 放宽成「空闲 10 分钟」：每次成功读到数据都会自动重新计时。
+                    // 放宽成「空闲 30 分钟」：每次成功读到数据都会自动重新计时。
                     let _ = stream.set_read_timeout(Some(Duration::from_secs(DATA_IDLE_SECS)));
                     got.push(stream)
                 }
@@ -3061,7 +3084,7 @@ impl ReceiverHub {
             return;
         };
         // 投递失败说明会话线程已退出（超时或出错），连接随发送端一起丢弃即可。
-        // 首包限时只用于挡沉默连接；数据阶段放宽到「空闲 10 分钟」，既不让暂停/慢盘误杀，
+        // 首包限时只用于挡沉默连接；数据阶段放宽到「空闲 30 分钟」，既不让暂停/慢盘误杀，
         // 也不让「连上就不发」的连接永久占住会话名额。
         let mut stream = stream;
         let _ = stream.set_read_timeout(Some(Duration::from_secs(DATA_IDLE_SECS)));
@@ -3218,19 +3241,21 @@ mod tests {
             name: "测试设备".into(),
             platform: "windows".into(),
         };
-        // 攻击者 IP：连错 5 次后第 6 次被限流
-        for _ in 0..5 {
+        // 攻击者 IP：每条连接源端口都不同（就像真实 TCP），连错 5 次后第 6 次必须被限流。
+        // 桶键必须只取 IP —— 拿 "IP:端口" 当键的话换端口就能重置计数（实测过的绕过）。
+        for port in 1000..1005 {
+            let peer = format!("10.0.0.9:{port}");
             let v = gate
-                .evaluate_with_peer(None, &dev, Some("000000"), Some("10.0.0.9:1"))
+                .evaluate_with_peer(None, &dev, Some("000000"), Some(&peer))
                 .unwrap();
             assert!(matches!(v, GateVerdict::Deny(_)));
         }
         let v = gate
-            .evaluate_with_peer(None, &dev, Some("000000"), Some("10.0.0.9:1"))
+            .evaluate_with_peer(None, &dev, Some("000000"), Some("10.0.0.9:9999"))
             .unwrap();
         match v {
             GateVerdict::Deny(r) => assert!(r.contains("失败次数过多"), "实际: {r}"),
-            _ => panic!("同一 IP 第 6 次错码必须被限流"),
+            _ => panic!("同一 IP 换了端口，第 6 次错码也必须被限流"),
         }
         // 另一个 IP 用正确码仍然放行
         let v = gate
