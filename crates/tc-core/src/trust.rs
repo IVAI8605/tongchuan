@@ -770,8 +770,10 @@ mod tests {
         let path = dir.join(TRUST_FILE);
         let orig_len = std::fs::metadata(&path).unwrap().len();
         let fp2 = format!("{:064x}", 12);
+        // 必须是**合法**事件（带 ts），否则重建后只会 bad_lines+1，
+        // 用例就只验证了「内存被清空」而没验证「新内容被重放」。
         let mut line = format!(
-            "{{\"op\":\"denied\",\"fp\":\"{fp2}\",\"alias\":\"\",\"name\":\"n\",\"platform\":\"l\",\"by\":\"g\",\"note\":\"\"}}"
+            "{{\"ts\":1,\"op\":\"denied\",\"fp\":\"{fp2}\",\"alias\":\"\",\"name\":\"n\",\"platform\":\"l\",\"by\":\"g\",\"note\":\"\"}}"
         );
         // 补/截到与原文件等长（含换行）
         let target = orig_len as usize - 1;
@@ -790,6 +792,14 @@ mod tests {
             !a.is_trusted(&fp).unwrap(),
             "等长覆盖后旧信任必须消失（需要从头重建）"
         );
+        // 重建后新行必须被真正重放（而不是只有 bad_lines+1）
+        {
+            let g = a.inner.lock().unwrap_or_else(|e| e.into_inner());
+            assert!(
+                g.denied.contains_key(&fp2),
+                "重建后等长覆盖里的 denied 事件必须被解析并应用"
+            );
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
