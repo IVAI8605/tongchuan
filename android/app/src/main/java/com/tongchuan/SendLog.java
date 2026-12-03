@@ -49,9 +49,6 @@ final class SendLog {
     /** 追加一条；失败不抛给调用方——历史写不进去不该把已经发完的结果改判成失败。 */
     static void append(Context ctx, Record r) {
         try {
-            if (needsCompaction(ctx)) {
-                compact(ctx);
-            }
             JSONObject o = new JSONObject();
             o.put("ts", r.ts);
             o.put("name", r.name);
@@ -62,7 +59,12 @@ final class SendLog {
             o.put("reason", r.reason);
             o.put("dest", r.dest);
             o.put("skipped", r.skipped);
+            // 压缩与追加必须在同一把锁里：compact 先截断再重写，
+            // UI 线程这时并发 recent() 会读到空表/半截历史（列表短暂变空）。
             synchronized (SendLog.class) {
+                if (needsCompaction(ctx)) {
+                    compactLocked(ctx);
+                }
                 try (FileOutputStream out = new FileOutputStream(new File(ctx.getFilesDir(), FILE), true)) {
                     out.write((o.toString() + "\n").getBytes(StandardCharsets.UTF_8));
                 }
@@ -78,11 +80,13 @@ final class SendLog {
         return f.exists() && f.length() > MAX_FILE_BYTES;
     }
 
-    /** 重写为最近 KEEP_AFTER_COMPACT 条（最新的在后，保持追加顺序）。 */
-    static void compact(Context ctx) {
+    /** 重写为最近 KEEP_AFTER_COMPACT 条（最新的在后，保持追加顺序）。调用方须持有 SendLog.class 锁。 */
+    static void compactLocked(Context ctx) {
         List<Record> keep = recent(ctx, KEEP_AFTER_COMPACT);
         File f = new File(ctx.getFilesDir(), FILE);
-        try (FileOutputStream out = new FileOutputStream(f, false)) {
+        // 临时文件 + rename 原子替换：直接截断重写时进程被杀会丢掉整份历史。
+        File tmp = new File(ctx.getFilesDir(), FILE + ".tmp");
+        try (FileOutputStream out = new FileOutputStream(tmp, false)) {
             for (int i = keep.size() - 1; i >= 0; i--) {
                 Record r = keep.get(i);
                 JSONObject o = new JSONObject();
@@ -97,8 +101,13 @@ final class SendLog {
                 o.put("skipped", r.skipped);
                 out.write((o.toString() + "\n").getBytes(StandardCharsets.UTF_8));
             }
+            out.getFD().sync();
         } catch (Exception e) {
             android.util.Log.w("TONGCHUAN-SEND", "history compact failed: " + e.getClass().getSimpleName());
+            return;
+        }
+        if (!tmp.renameTo(f)) {
+            android.util.Log.w("TONGCHUAN-SEND", "history compact rename failed");
         }
     }
 

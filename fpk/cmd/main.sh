@@ -98,6 +98,18 @@ CFG
     chmod 600 "${CFG}"
 fi
 
+# 配置备份最多留 5 份：迁移块在 .done 标记生成前每次 start 都会备一份，
+# stop/start 循环多的机器能攒出十几个，小盘机器上纯属浪费。
+backup_cfg() {
+    cp -f "${CFG}" "${CFG}.bak-$(date +%Y%m%d-%H%M%S)" 2>/dev/null || return 0
+    local n=0 f
+    for f in $(ls -1t "${CFG}".bak-* 2>/dev/null); do
+        n=$((n + 1))
+        [ "${n}" -gt 5 ] && rm -f "${f}" 2>/dev/null
+    done
+    return 0
+}
+
 # 升级迁移：老版本默认端口 53318/53319 → 新默认 28718/28719；安装向导选了自定义传输端口则一并落盘。
 if [ -f "${CFG}" ]; then
     _l="$(sed -n 's/^listen[[:space:]]*=[[:space:]]*"\(.*\)"/\1/p' "${CFG}" 2>/dev/null | head -n1)"
@@ -165,18 +177,6 @@ fi
 # PID 复用防护：PID 文件残留后，该 PID 可能已被系统分配给别的进程。
 # 只看 kill -0 会误判「已在运行」拒绝启动，stop 时还会误杀无关进程；
 # 这里核对 /proc/<pid>/cmdline 里确实是本应用的 daemon 才算活着。
-# 配置备份最多留 5 份：迁移块在 .done 标记生成前每次 start 都会备一份，
-# stop/start 循环多的机器能攒出十几个，小盘机器上纯属浪费。
-backup_cfg() {
-    cp -f "${CFG}" "${CFG}.bak-$(date +%Y%m%d-%H%M%S)" 2>/dev/null || return 0
-    local n=0 f
-    for f in $(ls -1t "${CFG}".bak-* 2>/dev/null); do
-        n=$((n + 1))
-        [ "${n}" -gt 5 ] && rm -f "${f}" 2>/dev/null
-    done
-    return 0
-}
-
 pid_is_ours() {
     local pid="$1"
     [ -n "${pid}" ] || return 1
@@ -230,17 +230,23 @@ start() {
     # 并发 start（平台自动启动 + 用户手动）会各起一个 daemon 抢端口，
     # 后写的 PID 覆盖先写的 → status 说谎、端口被幽灵进程占着。
     # 用 mkdir 的原子性做互斥：拿不到锁就等一会儿再看。
-    local lock="${DATA_DIR}/.start.lock" i
+    START_LOCK="${DATA_DIR}/.start.lock"
+    local i got_lock=0
     for i in $(seq 1 30); do
-        mkdir "${lock}" 2>/dev/null && break
+        if mkdir "${START_LOCK}" 2>/dev/null; then got_lock=1; break; fi
         # 锁目录残留（上次 start 被杀）：超过 2 分钟就强夺
-        if [ -n "$(find "${lock}" -maxdepth 0 -mmin +2 2>/dev/null)" ]; then
-            rmdir "${lock}" 2>/dev/null || rm -rf "${lock}" 2>/dev/null
+        if [ -n "$(find "${START_LOCK}" -maxdepth 0 -mmin +2 2>/dev/null)" ]; then
+            rmdir "${START_LOCK}" 2>/dev/null || rm -rf "${START_LOCK}" 2>/dev/null
             continue
         fi
         sleep 1
     done
-    trap 'rmdir "${lock}" 2>/dev/null' EXIT
+    if [ "${got_lock}" != "1" ]; then
+        echo "ERROR: 另一个 start 正在执行（锁 ${START_LOCK}），本次退出" >&2
+        return 1
+    fi
+    # 不能用局部变量：trap 在函数返回后执行，local 已出作用域（set -u 下直接 unbound）
+    trap 'rmdir "${START_LOCK}" 2>/dev/null' EXIT
     if running; then echo "already running (pid $(cat "${PID_FILE}"))"; report; return 0; fi
     echo "===== $(date '+%Y-%m-%d %H:%M:%S') start =====" >> "${OUT}"
     nohup "${BIN}" daemon --config "${CFG}" >> "${OUT}" 2>&1 < /dev/null &

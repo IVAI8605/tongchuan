@@ -429,7 +429,12 @@ fn collect(
         let kind = entry.file_type()?;
         // Windows 的目录联接（mklink /J）不是符号链接、is_dir() 又为 true，不排除就会
         // 把用户没选中的目录（甚至整盘）递归进清单，成环时还会一路扫到路径过长。
+        // 跳过必须留痕：否则用户以为整棵树都发了，实际少了一整棵子树。
         if skip_reparse_point(&kind) {
+            eprintln!(
+                "WARN: 跳过目录联接/符号链接（不跟随）: {}",
+                entry.path().display()
+            );
             continue;
         }
         if kind.is_dir() {

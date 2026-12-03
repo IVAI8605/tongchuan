@@ -223,9 +223,6 @@ struct Runtime {
     thread: Mutex<Option<JoinHandle<()>>>,
     announce: Mutex<Option<JoinHandle<()>>>,
     notifier: Option<Notifier>,
-    /// JavaVM 存一份：回收线程是未 attach 的原生线程，drop notifier 里的 GlobalRef 前
-    /// 必须先 attach，否则 delete_global_ref 不执行 —— 每次「启动→停止」漏一个 jclass 全局引用。
-    vm: Option<JavaVM>,
 }
 
 /// 启动一个长期接收端。配置是 JSON（字段与 TOML 配置一致，serde 会自动补默认值）。
@@ -236,15 +233,6 @@ pub fn start_receiver(config_json: &str) -> Result<u64, String> {
 }
 
 pub fn start_receiver_with(config_json: &str, notifier: Option<Notifier>) -> Result<u64, String> {
-    start_receiver_with_vm(config_json, notifier, None)
-}
-
-/// 带 JavaVM 的版本：JNI 入口把 vm 传进来，回收线程 drop GlobalRef 前先 attach。
-pub fn start_receiver_with_vm(
-    config_json: &str,
-    notifier: Option<Notifier>,
-    vm: Option<JavaVM>,
-) -> Result<u64, String> {
     let cfg: Config = serde_json::from_str(config_json).map_err(|e| e.to_string())?;
     cfg.validate().map_err(|e| e.to_string())?;
     fs::create_dir_all(&cfg.destination).map_err(|e| e.to_string())?;
@@ -264,7 +252,6 @@ pub fn start_receiver_with_vm(
         thread: Mutex::new(None),
         announce: Mutex::new(None),
         notifier,
-        vm,
     });
 
     let acc = TlsAccepter {
@@ -423,11 +410,9 @@ pub fn stop_receiver(id: u64) -> bool {
         if let Some(h) = reap.thread.lock().unwrap_or_else(|e| e.into_inner()).take() {
             let _ = h.join();
         }
-        // drop Runtime（含 notifier 里的 GlobalRef）之前必须 attach：未 attach 的原生线程上
-        // GlobalRef::drop 拿不到 JNIEnv，delete_global_ref 会被跳过，全局引用就漏了。
-        if let Some(vm) = reap.vm.as_ref() {
-            let _ = vm.attach_current_thread();
-        }
+        // 不必手动 attach：jni 0.21 的 GlobalRefGuard::drop 在未 attach 的线程上
+        // 会自己 attach 再 DeleteGlobalRef（并打一条 warn）。之前那版「先 attach」是空操作，
+        // 因为 attach_current_thread 返回的 AttachGuard 在语句结束就 drop（自动 detach）了。
         handles()
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -840,13 +825,8 @@ fn Java_com_tongchuan_TcNative_startReceiver_inner<'local>(
         Ok(g) => g,
         Err(_) => return -1,
     };
-    // JavaVM 不是 Clone：再向 env 要一份给回调闭包，另一份交给 Runtime 供回收线程用
-    let vm_for_notifier: JavaVM = match env.get_java_vm() {
-        Ok(v) => v,
-        Err(_) => return -1,
-    };
     let notifier: Notifier = Arc::new(move |e: TransferEvent| {
-        let Ok(mut jenv) = vm_for_notifier.attach_current_thread() else {
+        let Ok(mut jenv) = vm.attach_current_thread() else {
             return;
         };
         // v0.12：跳过数、落点根目录、来源设备一起回给界面。
@@ -880,7 +860,7 @@ fn Java_com_tongchuan_TcNative_startReceiver_inner<'local>(
             let _ = jenv.exception_clear();
         }
     });
-    start_receiver_with_vm(&cfg, Some(notifier), Some(vm))
+    start_receiver_with(&cfg, Some(notifier))
         .map(|id| id as jlong)
         .unwrap_or(-1)
 }

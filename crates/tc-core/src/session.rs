@@ -353,33 +353,27 @@ impl TrustGate {
             .filter(|s| !s.is_empty());
         // 静态配对码限速：60 秒窗口内最多 5 次失败，超出直接拒绝，
         // 免得长期有效的短码被无节流在线穷举（二维码那条已有同样限速）。
-        let throttled = {
-            let now = crate::queue::now_secs();
-            let mut g = self.pair_fails.lock().unwrap_or_else(|e| e.into_inner());
-            if now - g.0 >= 60 {
-                *g = (now, 0);
-            }
-            g.1 >= 5
-        };
-        if throttled {
-            return Ok(GateVerdict::Deny(
-                "pair code rejected: 失败次数过多，请稍后再试".into(),
-            ));
-        }
+        //
+        // 顺序很关键：必须先比较、再限速。限速器是进程级单桶（不区分来源 IP），
+        // 放在比较之前的话，同网段任意一台主机每分钟发 5 个错码就能把正确配对码
+        // 一起拒掉，还能无限续期——可用性攻击。正确码永远放行，限速只拦错的。
         let pair_ok = match (configured, pair_code) {
             // 常量时间比较：别让「第几位不匹配」从耗时里漏出去
             (Some(expected), Some(got)) => crate::pair::ct_eq(expected.as_bytes(), got.as_bytes()),
             _ => false,
         };
-        if !pair_ok {
-            if let (Some(_), Some(_)) = (configured, pair_code) {
-                let now = crate::queue::now_secs();
-                let mut g = self.pair_fails.lock().unwrap_or_else(|e| e.into_inner());
-                if now - g.0 >= 60 {
-                    *g = (now, 1);
-                } else {
-                    g.1 += 1;
-                }
+        if !pair_ok && configured.is_some() && pair_code.is_some() {
+            let now = crate::queue::now_secs();
+            let mut g = self.pair_fails.lock().unwrap_or_else(|e| e.into_inner());
+            if now - g.0 >= 60 {
+                *g = (now, 1);
+            } else {
+                g.1 += 1;
+            }
+            if g.1 > 5 {
+                return Ok(GateVerdict::Deny(
+                    "pair code rejected: 失败次数过多，请稍后再试".into(),
+                ));
             }
         }
         if pair_ok {
@@ -1983,9 +1977,11 @@ impl DataConn for AcceptNext<'_> {
             };
             match first {
                 Control::DataHello { txn_id: got_id, .. } if got_id == txn_id => {
-                    // 首包读完就清掉读超时：数据阶段可能长时间没有新块（发送端暂停、
-                    // 慢盘读大块），首包的 30/60 秒限时不该继续约束整场传输。
-                    let _ = stream.set_read_timeout(None);
+                    // 首包的 30/60 秒限时不该继续约束整场传输（发送端暂停/慢盘读大块），
+                    // 但也不能彻底去掉：没有读超时的话，对端断网不发 RST 时
+                    // read_frame 会永久阻塞，占死一个会话名额（open 模式下任何同网段设备都能做到）。
+                    // 放宽成「空闲 10 分钟」：每次成功读到数据都会自动重新计时。
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(DATA_IDLE_SECS)));
                     got.push(stream)
                 }
                 Control::DataHello { txn_id: got, .. } => {
@@ -2828,6 +2824,9 @@ pub struct HubReport {
 /// 会话等数据连接的上限。正常发送端读完 MANIFEST_ACK 就会开第二条连接；
 /// 超过这个时间还没来，说明对方已经放弃，继续占着名额没有意义。
 const DATA_WAIT_SECS: u64 = 60;
+/// 数据连接的空闲读超时：单次 read 等不到数据的上限（每次成功读到数据会自动重新计时）。
+/// 取 10 分钟——足够覆盖发送端暂停、慢盘读 8 MiB 大块，又不至于让死连接永久占名额。
+const DATA_IDLE_SECS: u64 = 600;
 
 /// 并发接收入口（daemon 用）。
 /// 每条新连接先读第一条控制消息再分流：HELLO 建会话，DATA_HELLO 把连接交给对应会话。
@@ -3020,9 +3019,10 @@ impl ReceiverHub {
             return;
         };
         // 投递失败说明会话线程已退出（超时或出错），连接随发送端一起丢弃即可。
-        // 首包限时只用于挡沉默连接，数据阶段可能长时间没新块（暂停/慢盘），这里清掉。
+        // 首包限时只用于挡沉默连接；数据阶段放宽到「空闲 10 分钟」，既不让暂停/慢盘误杀，
+        // 也不让「连上就不发」的连接永久占住会话名额。
         let mut stream = stream;
-        let _ = stream.set_read_timeout(None);
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(DATA_IDLE_SECS)));
         let _ = sender.send(stream);
     }
 

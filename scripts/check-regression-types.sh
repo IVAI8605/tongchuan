@@ -99,6 +99,11 @@ check_lock_poison_as_busy() {
 
 scan_repo() {
   local hits=""
+  # 同 check-private-keys：git 不可用或索引为空时不能返回「干净」
+  if ! git rev-parse --git-dir >/dev/null 2>&1 || [ "$(git ls-files '*.rs' | wc -l | tr -d ' ')" = "0" ]; then
+    echo "无法扫描：不是 git 工作区或索引里没有 .rs 文件"
+    return 1
+  fi
   while IFS= read -r f; do
     hits+=$(check_win_readonly_handle "$f")
     hits+=$(check_toml_escaped_path "$f")

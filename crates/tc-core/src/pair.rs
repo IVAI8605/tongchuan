@@ -168,12 +168,14 @@ impl PairTokens {
             // 没有生成过任何令牌：猜也猜不到，不必记失败
             return ConsumeResult::None;
         };
-        // 有令牌时才启用限速：穷举者不该从返回码里得到「差一点猜对」的信息
-        g.failures.retain(|t| now - *t < PAIR_FAILURE_WINDOW_SECS);
-        if g.failures.len() >= PAIR_MAX_FAILURES {
-            return ConsumeResult::RateLimited;
-        }
+        // 先比较、再限速：限速器是进程级单桶（不区分来源 IP），若放在比较之前，
+        // 同网段任意一台主机每分钟发 5 个错码就能把合法用户的正确令牌一起拒掉，
+        // 而且可以无限续期——这是可用性攻击。正确的令牌永远放行，限速只拦错的。
         if !ct_eq(token.as_bytes(), normalized.as_bytes()) {
+            g.failures.retain(|t| now - *t < PAIR_FAILURE_WINDOW_SECS);
+            if g.failures.len() >= PAIR_MAX_FAILURES {
+                return ConsumeResult::RateLimited;
+            }
             g.failures.push(now);
             return ConsumeResult::Invalid;
         }

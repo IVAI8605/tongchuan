@@ -92,8 +92,16 @@ if ($results[0] -eq 'BUILD   PASS') {
     # 所以这里自己拼一条带引号的命令行。
     $recvArgs = 'recv --listen "{0}" --dest "{1}" --identity "{2}" --pair-code 123456' -f $addr, $dest, $idDir
     $recv = Start-Process -FilePath $tc -ArgumentList $recvArgs -PassThru -NoNewWindow -RedirectStandardOutput $recvLog -RedirectStandardError $recvErr
-    # 等接收端完成 bind；不能发探测连接去试端口，那条连接会被当成控制连接把会话占掉
-    Start-Sleep -Milliseconds 800
+    # 等接收端完成 bind：不能发探测连接去试端口（单会话 recv 会把那条连接当控制连接、
+    # 读失败后直接退出），所以改成轮询 stderr 里的 "RECV listening="，最多 10 秒。
+    $recvReady = $false
+    for ($i = 0; $i -lt 100; $i++) {
+        if ((Test-Path $recvErr) -and (Select-String -Path $recvErr -Pattern 'RECV listening=' -Quiet -ErrorAction SilentlyContinue)) {
+            $recvReady = $true; break
+        }
+        Start-Sleep -Milliseconds 100
+    }
+    if (-not $recvReady) { Write-Host 'WARN recv 10 秒内未打印 listening，继续尝试发送' }
     # P2 起接收端要求客户端证书，发送端必须显式给身份目录；
     # 与接收端共用同一个目录只是门禁用例的简化，真实场景各设备各有身份。
     $sendOut = (& $tc send --to $addr --dir $src --peer-fp $fp --pair-code 123456 --identity $idDir --queue-dir $queueDir --history-dir $historyDir 2>&1 | Out-String)
@@ -245,7 +253,10 @@ if ($results[0] -eq 'BUILD   PASS' -and $results[2] -eq 'CLI     PASS') {
     $recv2Err = Join-Path $tmp 'recv2.err.log'
     $recv2Args = 'recv --listen "{0}" --dest "{1}" --identity "{2}" --pair-code 123456' -f $addr, $dest, $idDir
     $recv2 = Start-Process -FilePath $tc -ArgumentList $recv2Args -PassThru -NoNewWindow -RedirectStandardOutput $recv2Log -RedirectStandardError $recv2Err
-    Start-Sleep -Milliseconds 800
+    for ($i = 0; $i -lt 100; $i++) {
+        if ((Test-Path $recv2Err) -and (Select-String -Path $recv2Err -Pattern 'RECV listening=' -Quiet -ErrorAction SilentlyContinue)) { break }
+        Start-Sleep -Milliseconds 100
+    }
     $resendOut = (& $tc resend --id last --history-dir $historyDir --pair-code 123456 2>&1 | Out-String)
     $resendExit = $LASTEXITCODE
     $exited2 = $recv2.WaitForExit(30000)

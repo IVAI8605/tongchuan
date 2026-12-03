@@ -1432,6 +1432,9 @@ fn run(args: &[String]) -> Result<(), cli::error::CliError> {
                 .unwrap_or(tc_core::DEFAULT_STREAMS);
             let listener = TcpListener::bind(&listen)?;
             let port = listener.local_addr()?.port();
+            // 明确打一条「已经在听」：脚本/测试原来只能盲等 800ms，慢机器上会误判
+            // 「接收端没起来」。写 stderr，不污染 --json 的 stdout。
+            eprintln!("RECV listening={listen} port={port}");
 
             // 身份只加载一次：公告线程和服务端证书共用，避免重复读盘/重复生成
             let identity_dir = opt(args, "--identity").map(PathBuf::from);

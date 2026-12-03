@@ -167,12 +167,6 @@ impl TrustStore {
             by: "gate".into(),
             note: note.to_string(),
         };
-        // 节流键之外再加一道总量闸：攻击者每次换一张自签证书就是新指纹，只按指纹节流挡不住。
-        // 全局 5 分钟窗口内最多写 N 行，超出只更新内存里的「待确认」。
-        if !self.denied_global_allow() {
-            g.denied.insert(fp, ev);
-            return Ok(());
-        }
         // 落盘节流：同一指纹 5 分钟内只写一行，避免未信任设备反复重试把 trust.jsonl 刷爆。
         // 内存里的「待确认」仍每次更新，展示不受影响。
         let now = ev.ts;
@@ -191,6 +185,15 @@ impl TrustStore {
         };
         if !should_append {
             g.denied.insert(fp, ev);
+            prune_denied(&mut g, MAX_DENIED_IN_MEMORY);
+            return Ok(());
+        }
+        // 节流键之外再加一道总量闸：攻击者每次换一张自签证书就是新指纹，只按指纹节流挡不住。
+        // 注意要放在「确定本次真要写盘」之后：否则一台吵闹设备会被节流重试白白烧光全局额度，
+        // 把其他设备的 denied 记录挤成只进内存。
+        if !self.denied_global_allow() {
+            g.denied.insert(fp, ev);
+            prune_denied(&mut g, MAX_DENIED_IN_MEMORY);
             return Ok(());
         }
         append_line(&self.path, &ev)?;
@@ -436,6 +439,20 @@ fn apply(map: &mut BTreeMap<String, TrustedPeer>, ev: &TrustEvent) -> bool {
 /// 对端可控字符串入库前截断：只保留前 `max` 个字符。
 fn clip(s: &str, max: usize) -> String {
     s.chars().take(max).collect()
+}
+
+/// 内存里「待确认」最多留这么多条：每个新指纹一条，攻击者换自签证书就能无限刷。
+const MAX_DENIED_IN_MEMORY: usize = 200;
+
+fn prune_denied(g: &mut Inner, max: usize) {
+    if g.denied.len() <= max {
+        return;
+    }
+    let mut ts: Vec<i64> = g.denied.values().map(|e| e.ts).collect();
+    ts.sort_unstable();
+    // 把最旧的那部分删掉，只留最新 max 条
+    let cutoff = ts[ts.len() - max];
+    g.denied.retain(|_, e| e.ts >= cutoff);
 }
 
 fn append_line(path: &Path, ev: &TrustEvent) -> io::Result<()> {

@@ -22,8 +22,8 @@ scan() {
   # ls-files -s 的每行是「模式 对象 阶段<TAB>路径」，阶段单独吃掉，路径保留空格
   git ls-files -s | while read -r mode oid _stage path; do
     [ "$mode" = "120000" ] && continue          # 符号链接只看目标字符串，不是私钥本体
-    size=$(git cat-file -s "$oid" 2>/dev/null) || continue
-    [ "$size" -le 65536 ] || continue           # 私钥都很小；大文件跳过，省得逐字节扫
+    # 不再按大小跳过：私钥可能被塞进更大的 fixture/合并 PEM/JSON 备份里，
+    # 之前 64 KiB 的门槛是个稳定的漏报面。
     if git cat-file blob "$oid" | grep -aqE -- "$PEM_RE"; then
       echo "PEM  $path"
       continue
@@ -34,6 +34,10 @@ scan() {
         if printf '%s' "$hex" | grep -qE "^30([0-9a-f]{2}|81[0-9a-f]{2}|82[0-9a-f]{4})(02010030|02010104)" \
           && printf '%s' "$hex" | grep -qE "$KEY_OIDS"; then
           echo "DER  $path"
+        # PKCS#1（openssl rsa -outform DER）：30 .. 02 01 00 02 82 ..，没有算法 OID，
+        # 之前既不匹配算法段也被 OID 检查挡掉，二进制 RSA 私钥完全漏报。
+        elif printf '%s' "$hex" | grep -qE "^30[0-9a-f]{6}02 0100 0282|^30[0-9a-f]{6}0201000282"; then
+          echo "DER(PKCS#1)  $path"
         fi
         ;;
     esac
@@ -69,6 +73,19 @@ self_test() {
 if [ "${1:-}" = "--self-test" ]; then
   self_test
   exit $?
+fi
+
+# git 不可用或索引为空时必须 FAIL(2)，不能静默 PASS：
+# 按 AGENTS 的打包流程把源码导出成构建副本（无 .git）时，git ls-files 直接失败，
+# 循环一次都不执行 → hits 为空 → 打印「干净」。这个门禁正是为私钥泄露加的，
+# 在最需要它的场景下失效最糟。
+if ! git rev-parse --git-dir >/dev/null 2>&1; then
+  echo "FAIL 不是 git 工作区，无法扫描私钥（构建副本请用完整仓库或先 git init 建索引）"
+  exit 2
+fi
+if [ "$(git ls-files | wc -l | tr -d ' ')" = "0" ]; then
+  echo "FAIL git 索引里没有任何文件，无法扫描私钥"
+  exit 2
 fi
 
 hits=$(scan)

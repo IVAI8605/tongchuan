@@ -73,6 +73,9 @@ backup_one config.toml critical
 backup_one queue best-effort
 backup_one received best-effort
 backup_one logs best-effort
+# 无 data-share 时 main.sh 的默认落点是 ${DATA_DIR}/通传接收（不是 received），
+# 里面可能有已经收到的文件，卸载会被平台一起删掉。
+backup_one 通传接收 best-effort
 
 # 关键身份文件最终校验：只有「源里确实有东西」时才要求备份非空。
 # 早期版本这里无条件要求非空，但 `cmd/main stop` 会先 mkdir -p identity，

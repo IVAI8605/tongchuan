@@ -385,6 +385,10 @@ fn send_paths_from(v: &serde_json::Value) -> Vec<PathBuf> {
 }
 
 fn list_dirs(path: &str, roots: &[PathBuf]) -> io::Result<DirListResp> {
+    // 收一个 5000 的窗口再排序截 500：只收 500 的话，留下的是 readdir 顺序里的前 500
+    // （等于随机子集），用户以前能看到的东西可能突然消失。
+    const MAX_SCAN: usize = 5000;
+    const MAX_ENTRIES: usize = 500;
     let mut dirs: Vec<String> = Vec::new();
     let mut files: Vec<String> = Vec::new();
     // 路径 → 显示名。前端优先用它，盘符也能显示成「D: 仓库」
@@ -433,10 +437,9 @@ fn list_dirs(path: &str, roots: &[PathBuf]) -> io::Result<DirListResp> {
         }
         let parent = base.parent().map(|p| p.display().to_string());
         // 边读边截断：百万级目录若先全量收集再排序，几百 MB 的字符串能把 daemon 内存打爆，
-        // 连带正在进行的传输一起挂。两类各自留 500 额度，满了就停止收集（排序只在这批上做）。
-        const MAX_ENTRIES: usize = 500;
+        // 连带正在进行的传输一起挂。
         for entry in fs::read_dir(&base)? {
-            if dirs.len() >= MAX_ENTRIES && files.len() >= MAX_ENTRIES {
+            if dirs.len() >= MAX_SCAN && files.len() >= MAX_SCAN {
                 break;
             }
             let entry = entry?;
@@ -452,10 +455,10 @@ fn list_dirs(path: &str, roots: &[PathBuf]) -> io::Result<DirListResp> {
             }
             let p = entry.path().display().to_string();
             if is_dir {
-                if dirs.len() < MAX_ENTRIES {
+                if dirs.len() < MAX_SCAN {
                     dirs.push(p)
                 }
-            } else if files.len() < MAX_ENTRIES {
+            } else if files.len() < MAX_SCAN {
                 files.push(p)
             }
         }
@@ -464,8 +467,8 @@ fn list_dirs(path: &str, roots: &[PathBuf]) -> io::Result<DirListResp> {
     dirs.sort_by_key(|a| a.to_lowercase());
     files.sort_by_key(|a| a.to_lowercase());
     // 上限只是防止一次返回几万条把页面卡死；两类各自留额，互不挤占
-    dirs.truncate(500);
-    files.truncate(500);
+    dirs.truncate(MAX_ENTRIES);
+    files.truncate(MAX_ENTRIES);
     Ok(DirListResp {
         path: cur,
         parent,
@@ -1096,6 +1099,9 @@ fn route(
                             d.push(parent.to_path_buf());
                         }
                     }
+                    // 配置文件名本身也要挡：相对路径启动时没有父目录可挡，
+                    // 而 config.toml 里有明文 pair_code。
+                    d.push(state.config_path.clone());
                     (cfg.browse_roots.clone(), d)
                 };
                 // 统一 canonical，避免 ../ 或符号链接绕过；canonical 失败就保留原样再比

@@ -87,12 +87,23 @@ pub fn record(dir: &Path, rec: &SendRecord) -> io::Result<PathBuf> {
     let path = dir.join(FILE_NAME);
     // 上一行若在 write 中途被杀而撕裂（尾字节不是 \n），先补一个换行：
     // 否则这条新记录会接在半行后面，读侧把「半行+新记录」当一行解析，两条一起丢。
-    if let Ok(existing) = fs::read(&path) {
-        if !existing.is_empty() && *existing.last().unwrap() != b'\n' {
-            // 补换行是尽力而为：补不动（文件被占用）也不能让整条历史记录写失败
-            if let Ok(mut f) = OpenOptions::new().append(true).open(&path) {
-                let _ = f.write_all(b"\n");
-            }
+    // 只读最后一个字节判断是否需要补换行：文件会一直增长，整份读进来是 O(文件大小)，
+    // 长期使用后每次 tc send 都要多读一遍历史。
+    let tail = fs::File::open(&path).ok().and_then(|mut f| {
+        use std::io::{Read, Seek, SeekFrom};
+        let len = f.metadata().ok()?.len();
+        if len == 0 {
+            return None;
+        }
+        f.seek(SeekFrom::Start(len - 1)).ok()?;
+        let mut b = [0u8; 1];
+        f.read_exact(&mut b).ok()?;
+        Some(b[0])
+    });
+    if tail.is_some_and(|b| b != b'\n') {
+        // 补换行是尽力而为：补不动（文件被占用）也不能让整条历史记录写失败
+        if let Ok(mut f) = OpenOptions::new().append(true).open(&path) {
+            let _ = f.write_all(b"\n");
         }
     }
     let mut f = OpenOptions::new().create(true).append(true).open(&path)?;

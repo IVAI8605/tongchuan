@@ -178,8 +178,13 @@ pub fn run(opts: &DiagOptions) -> io::Result<PathBuf> {
 }
 
 /// 取文件末尾 n 行；读失败返回空串——诊断自身不能因为缺文件就整个失败。
+///
+/// 必须用 lossy 解码：日志里只要有一个非法 UTF-8 字节（进程写日志中途被杀，
+/// 末尾留半个多字节字符；或混入非 UTF-8 文件名），`read_to_string` 会整份失败，
+/// 之前就导出成空文件——用户把包发出来最关键的那份日志恰好是空的，排障直接断线。
 fn tail_lines(path: &Path, n: usize) -> String {
-    let text = fs::read_to_string(path).unwrap_or_default();
+    let bytes = fs::read(path).unwrap_or_default();
+    let text = String::from_utf8_lossy(&bytes);
     let all: Vec<&str> = text.lines().collect();
     let mut out = all[all.len().saturating_sub(n)..].join("\n");
     if !out.is_empty() {
@@ -188,7 +193,11 @@ fn tail_lines(path: &Path, n: usize) -> String {
     out
 }
 
-/// 历史行里的 `peerFp` 截短到前 8 位；坏行原样保留（诊断需要看到坏在哪）。
+/// 历史行里的 `peerFp` 截短到前 8 位；坏行做字节级兜底脱敏。
+///
+/// 坏行不能原样保留：历史本来就会出现半行（进程被杀），外部编辑器也可能改坏；
+/// 只要那半行里已经写出完整的 `"peerFp":"<64hex>"`，整串就会跟着诊断包发出去，
+/// 而 diag.txt 明写「指纹只保留前 8 位」。坏行仍保留其余内容，方便看坏在哪。
 fn redact_history(text: &str) -> String {
     let mut out = String::new();
     for line in text.lines() {
@@ -202,12 +211,39 @@ fn redact_history(text: &str) -> String {
                         obj.insert("peerFp".into(), serde_json::Value::String(short_fp(&fp)));
                     }
                 }
-                serde_json::to_string(&v).unwrap_or_else(|_| line.to_string())
+                serde_json::to_string(&v).unwrap_or_else(|_| redact_hex_fingerprints(line))
             }
-            Err(_) => line.to_string(),
+            Err(_) => redact_hex_fingerprints(line),
         };
         out.push_str(&fixed);
         out.push('\n');
+    }
+    out
+}
+
+/// 字节级兜底：把任何 64 位连续十六进制串截成前 8 位。
+/// 宁可误伤一个恰好 64 位的哈希，也不能让完整设备指纹随诊断包外泄。
+fn redact_hex_fingerprints(line: &str) -> String {
+    let bytes = line.as_bytes();
+    let mut out = String::with_capacity(line.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_hexdigit() {
+            let start = i;
+            while i < bytes.len() && bytes[i].is_ascii_hexdigit() {
+                i += 1;
+            }
+            if i - start == 64 {
+                out.push_str(&line[start..start + 8]);
+                out.push('…');
+            } else {
+                out.push_str(&line[start..i]);
+            }
+        } else {
+            let ch = line[i..].chars().next().unwrap_or('\u{fffd}');
+            out.push(ch);
+            i += ch.len_utf8();
+        }
     }
     out
 }

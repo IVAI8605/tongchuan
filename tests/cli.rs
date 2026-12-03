@@ -345,12 +345,21 @@ fn peer_rejection_exits_3() {
     let src = dir.join("src");
     std::fs::create_dir_all(&src).unwrap();
     std::fs::write(src.join("a.txt"), b"hi").unwrap();
-    let port = 28800 + (std::process::id() % 90) as u16;
+    // 端口不能固定 + PID 取模：并发测试进程或上次崩溃残留会撞端口，
+    // send 拿到 connection refused → exit 1 ≠ 3，用例看起来像「信任门禁坏了」。
+    // 先 bind :0 各拿一个空闲端口再释放（daemon 立刻抢回去的窗口极小）。
+    let (port, manage_port) = {
+        let l1 = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let l2 = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let p1 = l1.local_addr().unwrap().port();
+        let p2 = l2.local_addr().unwrap().port();
+        (p1, p2)
+    };
     let cfg = dir.join("c.toml");
     let mut f = std::fs::File::create(&cfg).unwrap();
     writeln!(f, "alias=\"t\"").unwrap();
     writeln!(f, "listen=\"127.0.0.1:{port}\"").unwrap();
-    writeln!(f, "manage=\"127.0.0.1:{}\"", port + 1).unwrap();
+    writeln!(f, "manage=\"127.0.0.1:{manage_port}\"").unwrap();
     // 路径一律用 TOML 字面量字符串（单引号）：Windows 路径里的反斜杠在双引号里会被当成
     // 转义序列（`C:\Users` 的 `\U` 直接让配置解析失败），daemon 起不来，用例就误判成网络问题。
     writeln!(f, "destination='{}'", dir.join("dst").display()).unwrap();
@@ -370,8 +379,17 @@ fn peer_rejection_exits_3() {
         .stderr(std::process::Stdio::null())
         .spawn()
         .unwrap();
-    // 等端口就绪
-    std::thread::sleep(std::time::Duration::from_millis(800));
+    // 轮询端口就绪，最多 10 秒：800ms 在慢机器/杀软扫描时不够，
+    // daemon 没起来会被误判成「门禁拒绝」。
+    let mut ready = false;
+    for _ in 0..100 {
+        if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            ready = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(ready, "接收端 10 秒内没起来（端口 {port}）");
 
     // 取接收端指纹，明确走 TLS 直连（不给 --peer-fp 会触发 UDP 发现，而发现听不到 127.0.0.1）
     let idout = bin()
